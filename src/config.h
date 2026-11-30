@@ -34,6 +34,7 @@ struct OverlayStyle {
     uint32_t stats = kDefaultStats;
     Anchor anchor = Anchor::TopLeft;
     float customX = 0.02f, customY = 0.03f;   // top-left as a fraction of the game window (Custom)
+    std::wstring monitor;                     // "" = the game's screen, else a display (\\.\DISPLAY2) it was dragged to
     float textSize = 13.0f;                   // DIPs
     float opacity = 0.72f;                    // panel background opacity
     bool followAccent = true;                 // label color from the theme accent

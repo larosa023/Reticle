@@ -499,12 +499,13 @@ bool PreviewingOverlay() { return s_preview; }
 void BeginMoveOverlay() {
     PreviewOverlay(true);
     std::wstring scope = ui::EditScope();
-    overlay::BeginMove([scope](Anchor a, float x, float y) {
+    overlay::BeginMove([scope](Anchor a, float x, float y, const std::wstring& mon) {
         OverlayStyle* s = &g_cfg.style;
         if (!scope.empty()) if (GameProfile* p = FindGame(scope)) s = &OwnStyle(*p);
         s->anchor = a;
         s->customX = x;
         s->customY = y;
+        s->monitor = mon;
         ConfigSaveSoon();
         ui::Invalidate();
     });

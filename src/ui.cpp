@@ -606,9 +606,10 @@ static void DrawOverlay() {
     RowLabel(s1.top, L"Style", L"Shortcut: " + HotkeyText(g_cfg.hotkeys[HkLayout]) + L" cycles them in-game", 400);
     Segmented(s1.right - 18, s1.top + 16, {L"Full panel", L"Compact line", L"FPS only"}, (int)st.layout, "layout", [](int i) { ScopeStyle().layout = (::Layout)i; StyleEdited(); });
     Divider(s1.top + 64);
-    RowLabel(s1.top + 64, L"Position", st.anchor == Anchor::Custom ? L"Where you dragged it" : L"Or drag it anywhere with Move overlay", 470);
+    RowLabel(s1.top + 64, L"Position", !st.monitor.empty() ? L"On " + overlay::MonitorLabel(st.monitor) + L" · a corner here puts it back on the game's screen"
+                                       : st.anchor == Anchor::Custom ? L"Where you dragged it" : L"Or drag it anywhere, on any screen, with Move overlay", 470);
     Segmented(s1.right - 18, s1.top + 64 + 16, {L"Top left", L"Top right", L"Bottom left", L"Bottom right", L"Custom"}, (int)st.anchor, "anchor",
-              [](int i) { if (i == 4) { g_previewWanted = true; app::BeginMoveOverlay(); Invalidate(); return; } ScopeStyle().anchor = (Anchor)i; StyleEdited(); });
+              [](int i) { if (i == 4) { g_previewWanted = true; app::BeginMoveOverlay(); Invalidate(); return; } ScopeStyle().anchor = (Anchor)i; ScopeStyle().monitor.clear(); StyleEdited(); });
     Divider(s1.top + 128);
     RowLabel(s1.top + 128, L"Text size", L"", 400);
     Slider(s1.right - 380, s1.right - 18, s1.top + 128 + 16, st.textSize, 9, 28, Fmt(st.textSize, 0) + L" pt", K("textsize"),

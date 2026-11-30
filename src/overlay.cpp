@@ -4,6 +4,7 @@
 #include "gfx.h"
 #include "util.h"
 #include <wincodec.h>
+#include <shellscalingapi.h>
 #include <algorithm>
 #include <cmath>
 
@@ -86,7 +87,8 @@ static int s_px = 0, s_py = 0;               // current panel position
 // move mode
 static bool s_moving = false, s_dragging = false;
 static POINT s_grab{};
-static std::function<void(Anchor, float, float)> s_moveDone;
+static std::function<void(Anchor, float, float, const std::wstring&)> s_moveDone;
+static std::wstring s_moveMonitor;
 static Anchor s_moveAnchor = Anchor::TopLeft;
 static float s_moveX = 0, s_moveY = 0;
 static ID2D1Bitmap* s_crossBmp = nullptr;
@@ -94,7 +96,44 @@ static ID2D1Bitmap* s_crossBmp = nullptr;
 static const wchar_t* kPanelClass = L"Reticle.larosa023.Overlay";
 static const wchar_t* kCrossClass = L"Reticle.larosa023.Crosshair";
 
-static float Scale() { return s_dpi / 96.0f; }
+// The display the panel was dragged to, if it's still connected
+static bool FindMonitor(const std::wstring& device, RECT& rc, UINT& dpi) {
+    if (device.empty()) return false;
+    struct Ctx { const std::wstring* dev; RECT rc; UINT dpi; bool found; } c{&device, {}, 96, false};
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM lp) -> BOOL {
+        auto* c = (Ctx*)lp;
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hm, &mi) && _wcsicmp(mi.szDevice, c->dev->c_str()) == 0) {
+            c->rc = mi.rcMonitor;
+            UINT dx = 96, dy = 96;
+            if (SUCCEEDED(GetDpiForMonitor(hm, MDT_EFFECTIVE_DPI, &dx, &dy))) c->dpi = dx;
+            c->found = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, (LPARAM)&c);
+    if (c.found) { rc = c.rc; dpi = c.dpi; }
+    return c.found;
+}
+
+// Where the panel is placed: the display it was dragged to, else the game window
+static RECT PlaceRect(UINT* dpi = nullptr) {
+    RECT rc;
+    UINT d = s_dpi;
+    if (!FindMonitor(s_style.monitor, rc, d)) { rc = s_ref; d = s_dpi; }
+    if (dpi) *dpi = d;
+    return rc;
+}
+
+static float Scale() { UINT d; PlaceRect(&d); return d / 96.0f; }
+
+std::wstring MonitorLabel(const std::wstring& device) {
+    // \\.\DISPLAY2 -> "Display 2"
+    size_t i = device.find_last_not_of(L"0123456789");
+    if (i != std::wstring::npos && i + 1 < device.size()) return L"Display " + device.substr(i + 1);
+    return device;
+}
 
 // ---------------------------------------------------------------- formatting
 static std::wstring Num(double v, int decimals) {
@@ -294,7 +333,7 @@ static void DrawGraph(Canvas& c, const D2D1_RECT_F& r, const std::vector<float>&
     }
 }
 
-static D2D1_RECT_F RefRect() { return D2D1::RectF((float)s_ref.left, (float)s_ref.top, (float)s_ref.right, (float)s_ref.bottom); }
+static D2D1_RECT_F RefRect() { RECT r = PlaceRect(); return D2D1::RectF((float)r.left, (float)r.top, (float)r.right, (float)r.bottom); }
 
 static void PositionFor(float w, float h, int& x, int& y) {
     float m = 14 * Scale();
@@ -525,12 +564,31 @@ static void RenderCross() {
 }
 
 // ---------------------------------------------------------------- windows
+// The area a drag at this point snaps and clamps to: the game window on its own screen, else the
+// whole display under the cursor
+static RECT DragArea(POINT p) {
+    HMONITOR hm = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+    if (hm == MonitorFromRect(&s_ref, MONITOR_DEFAULTTONEAREST)) return s_ref;
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(hm, &mi);
+    return mi.rcMonitor;
+}
+
 static void FinishMoveGeometry() {
-    // decide anchor: snap to a corner when the panel sits in one, else store a relative position
+    // which screen: the game's (follow the game) or another display (remember it)
     RECT wr;
     GetWindowRect(s_panel.hwnd, &wr);
+    HMONITOR hm = MonitorFromRect(&wr, MONITOR_DEFAULTTONEAREST);
+    RECT ref = s_ref;
+    s_moveMonitor.clear();
+    if (hm != MonitorFromRect(&s_ref, MONITOR_DEFAULTTONEAREST)) {
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(hm, &mi)) { s_moveMonitor = mi.szDevice; ref = mi.rcMonitor; }
+    }
+    // anchor: snap to a corner when the panel sits in one, else store a relative position
     float sc = Scale(), m = 14 * sc, snap = 28 * sc;
-    D2D1_RECT_F r = RefRect();
+    D2D1_RECT_F r = D2D1::RectF((float)ref.left, (float)ref.top, (float)ref.right, (float)ref.bottom);
     float w = (float)(wr.right - wr.left), h = (float)(wr.bottom - wr.top);
     bool left = std::fabs(wr.left - (r.left + m)) < snap, right = std::fabs(wr.right - (r.right - m)) < snap;
     bool top = std::fabs(wr.top - (r.top + m)) < snap, bottom = std::fabs(wr.bottom - (r.bottom - m)) < snap;
@@ -545,6 +603,8 @@ static void FinishMoveGeometry() {
     s_style.anchor = s_moveAnchor;
     s_style.customX = s_moveX;
     s_style.customY = s_moveY;
+    s_style.monitor = s_moveMonitor;
+    s_stickyW = 0;   // the other screen may have another scale
 }
 
 static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -569,8 +629,10 @@ static LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 GetCursorPos(&p);
                 int nx = p.x - s_grab.x, ny = p.y - s_grab.y;
                 // snap to the corners
+                // any screen: snap to the corners of the game window, or of the display under the cursor
                 float sc = Scale(), m = 14 * sc, snap = 28 * sc;
-                D2D1_RECT_F r = RefRect();
+                RECT area = DragArea(p);
+                D2D1_RECT_F r = D2D1::RectF((float)area.left, (float)area.top, (float)area.right, (float)area.bottom);
                 int w = s_panel.w, h = s_panel.h;
                 if (std::fabs(nx - (r.left + m)) < snap) nx = (int)(r.left + m);
                 if (std::fabs(nx + w - (r.right - m)) < snap) nx = (int)(r.right - m - w);
@@ -683,12 +745,13 @@ void ShowResult(const bench::Run& run, const std::vector<float>& frameMs) {
     RenderPanel();
 }
 
-void BeginMove(std::function<void(Anchor, float, float)> done) {
+void BeginMove(std::function<void(Anchor, float, float, const std::wstring&)> done) {
     s_moveDone = std::move(done);
     s_moving = true;
     s_moveAnchor = s_style.anchor;
     s_moveX = s_style.customX;
     s_moveY = s_style.customY;
+    s_moveMonitor = s_style.monitor;
     LONG_PTR ex = GetWindowLongPtrW(s_panel.hwnd, GWL_EXSTYLE);
     SetWindowLongPtrW(s_panel.hwnd, GWL_EXSTYLE, ex & ~WS_EX_TRANSPARENT);
     RenderPanel();
@@ -704,7 +767,7 @@ void EndMove() {
     SetWindowLongPtrW(s_panel.hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT);
     auto done = std::move(s_moveDone);
     s_moveDone = nullptr;
-    if (done) done(s_moveAnchor, s_moveX, s_moveY);
+    if (done) done(s_moveAnchor, s_moveX, s_moveY, s_moveMonitor);
     RenderPanel();
 }
 

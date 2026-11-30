@@ -28,7 +28,8 @@ void SetHintOnly(bool on);            // draw only the toast/notes, no stats (th
 void ShowResult(const bench::Run& run, const std::vector<float>& frameMs);   // 10-second summary card
 
 // move mode: the panel takes the mouse; dragging moves it and snaps to corners
-void BeginMove(std::function<void(Anchor, float, float)> done);
+void BeginMove(std::function<void(Anchor, float, float, const std::wstring&)> done);   // monitor "" = the game's screen
+std::wstring MonitorLabel(const std::wstring& device);   // "Display 2" for \\.\DISPLAY2
 bool Moving();
 void EndMove();
 

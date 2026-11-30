@@ -58,6 +58,7 @@ static OverlayStyle ReadStyle(const json::Value* v, const OverlayStyle& def) {
     s.anchor = (Anchor)Clamp<int>(v->GetNum(L"anchor", (int)s.anchor), 0, 4);
     s.customX = Clamp<float>(v->GetNum(L"x", s.customX), 0.0f, 1.0f);
     s.customY = Clamp<float>(v->GetNum(L"y", s.customY), 0.0f, 1.0f);
+    s.monitor = v->GetStr(L"monitor");
     s.textSize = Clamp<float>(v->GetNum(L"textSize", s.textSize), 9.0f, 32.0f);
     s.opacity = Clamp<float>(v->GetNum(L"opacity", s.opacity), 0.0f, 1.0f);
     s.followAccent = v->GetBool(L"followAccent", s.followAccent);
@@ -74,6 +75,7 @@ static json::Value WriteStyle(const OverlayStyle& s) {
     v.Set(L"anchor", json::Value::Num((int)s.anchor));
     v.Set(L"x", json::Value::Num(s.customX));
     v.Set(L"y", json::Value::Num(s.customY));
+    v.Set(L"monitor", json::Value::Str(s.monitor));
     v.Set(L"textSize", json::Value::Num(s.textSize));
     v.Set(L"opacity", json::Value::Num(s.opacity));
     v.Set(L"followAccent", json::Value::Boolean(s.followAccent));
