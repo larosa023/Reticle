@@ -281,7 +281,15 @@ static void OnForeground() {
     if (mode == Detect::Never || (mode == Detect::Auto && games::Blocklisted(w.exe))) { NotAGame(w.exe.c_str()); return; }
     if (mode == Detect::Always) { BecomeGame(w, L"always"); return; }
     if (games::InGameLibrary(w.path) && !games::IsLauncher(w)) { BecomeGame(w, L"game library folder"); return; }
-    // otherwise: is it rendering frames like a game?
+    // otherwise: is it rendering frames like a game? Small windows that aren't known games are left alone
+    // entirely (no timer, no capture): only big ones are watched, in case they go fullscreen.
+    {
+        bool known = p && p->playSeconds >= 600;
+        int cw = w.client.right - w.client.left, ch = w.client.bottom - w.client.top;
+        int mw = w.monitor.right - w.monitor.left, mh = w.monitor.bottom - w.monitor.top;
+        bool big = mw > 0 && mh > 0 && (double)cw * ch >= 0.5 * (double)mw * mh;
+        if (!w.coversMonitor && !known && !big) { NotAGame(w.exe.c_str()); return; }
+    }
     if (g_app.gameForeground) Log(L"game left the foreground: %ls", w.exe.c_str());
     g_app.gameForeground = false;
     overlay::Hide();
@@ -327,6 +335,8 @@ static void OnTick() {
     if (!g_app.gameForeground) { KillTimer(g_app.ctl, TIMER_TICK); return; }
     if (!IsWindow(g_app.game.hwnd)) { NotAGame(L"window closed"); return; }
     frames::Snapshot(g_app.live, 160);
+    // a timed benchmark stops on time (to the tick, not the next second)
+    if (g_app.benching && g_cfg.benchSeconds > 0 && frames::BenchElapsed() >= g_cfg.benchSeconds) StopBenchmark(true);
     // one line per session in reticle.log, so "no FPS" reports can be diagnosed
     if (g_app.live.valid && !s_framesLogged) {
         s_framesLogged = true;
@@ -378,6 +388,8 @@ static void OnSensors() {
         static int n = 0;
         if (++n % 5 == 0) g_app.exclusiveFullscreen = games::ExclusiveFullscreen();
     }
+    // Settings shows the running game's numbers even while Settings is the window in front
+    if ((ui::IsOpen() || s_preview) && g_app.gamePid && !g_app.gameForeground) frames::Snapshot(g_app.live, 160);
     if (s_preview) {
         if (!(g_app.gamePid && g_app.live.valid)) FillSample();
         overlay::Redraw();

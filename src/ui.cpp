@@ -259,11 +259,11 @@ static float Pill(float x, float y, const std::wstring& text, D2D1_COLOR_F color
 struct Ctx { float left, right, y; };
 static Ctx g_x;
 
-static void Title(const std::wstring& title, const std::wstring& sub) {
+static void Title(const std::wstring& title, const std::wstring& sub, float rightReserve = 0) {
     g_c.Text(title, Format(22, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(g_x.left, g_x.y, g_x.right, g_x.y + 32), g_t.text);
     if (!sub.empty()) {
-        float h = std::max(18.0f, MeasureHeight(sub, Format(12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true), g_x.right - g_x.left));
-        g_c.Text(sub, Format(12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true), D2D1::RectF(g_x.left, g_x.y + 34, g_x.right, g_x.y + 34 + h + 2), g_t.subtext);
+        float h = std::max(18.0f, MeasureHeight(sub, Format(12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true), g_x.right - g_x.left - rightReserve));
+        g_c.Text(sub, Format(12.5f, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true), D2D1::RectF(g_x.left, g_x.y + 34, g_x.right - rightReserve, g_x.y + 34 + h + 2), g_t.subtext);
         g_x.y += 34 + h + 22;
     } else {
         g_x.y += 52;
@@ -281,7 +281,7 @@ static D2D1_RECT_F Section(const std::wstring& title, float h) {
     return r;
 }
 
-static void RowLabel(float top, const std::wstring& t, const std::wstring& sub, float rightReserve = 380, float h = 64) {
+static void RowLabel(float top, const std::wstring& t, const std::wstring& sub, float rightReserve = 150, float h = 64) {
     if (sub.empty()) {
         g_c.Text(t, Format(14), D2D1::RectF(g_x.left + 18, top, g_x.right - rightReserve, top + h), g_t.text);
         return;
@@ -485,7 +485,7 @@ static void DrawHome() {
     float gap = 12, w = (g_x.right - g_x.left - gap * 3) / 4, y = g_x.y;
     const frames::Live& L = g_app.live;
     const sensors::Reading& S = g_app.sens;
-    bool live = g_app.gameForeground && L.valid;
+    bool live = g_app.gamePid && L.valid && frames::GetStatus() == frames::Status::Running;
     StatTile(D2D1::RectF(g_x.left, y, g_x.left + w, y + 92), L"FPS", live ? Fmt(L.fps, 0) : L"—",
              live ? L"1% low " + Fmt(L.low1, 0) + L" · " + L.api : (g_app.gamePid ? L"while the game is in front" : L"no game"));
     StatTile(D2D1::RectF(g_x.left + (w + gap), y, g_x.left + w * 2 + gap, y + 92), L"CPU", S.cpuUse < 0 ? L"—" : Fmt(S.cpuUse, 0) + L"%",
@@ -585,7 +585,7 @@ static void DrawOverlay() {
         AddHot(b, k, [bx, by] { ScopeMenu(bx, by + 4); });
     }
     Divider(s0.top + 64);
-    RowLabel(s0.top + 64, L"Preview on screen", L"Shows the overlay over this monitor (or your game) while you edit", 420);
+    RowLabel(s0.top + 64, L"Preview on screen", L"Shows it over this screen (or your game) while you edit", 270);
     float bx = s0.right - 18 - 44 - 16;
     Toggle(s0.right - 18, s0.top + 64 + 21, g_previewWanted, K("preview"), [] { g_previewWanted = !g_previewWanted; app::PreviewOverlay(g_previewWanted); Invalidate(); });
     bx = ButtonR(bx, s0.top + 64 + 16, overlay::Moving() ? L"Done moving" : L"Move overlay", 0xE7C2, overlay::Moving() ? Btn::Primary : Btn::Secondary, K("move"), [] {
@@ -933,14 +933,16 @@ static void AddRunningApp(float x, float y) {
 }
 
 static void DrawGames() {
+    float headTop = g_x.y;
     Title(L"Games", L"Everything Reticle thinks is a game shows up here. You pick which ones get the overlay and crosshair; each remembers its own preset.");
     std::vector<GameProfile*> list;
     for (auto& kv : g_cfg.games) list.push_back(&kv.second);
     std::sort(list.begin(), list.end(), [](GameProfile* a, GameProfile* b) { return a->lastSeen > b->lastSeen; });
     {
-        float bx = ButtonR(g_x.right, g_x.y - 54, L"Add .exe…", icon::Folder, Btn::Subtle, K("addgame"), AddGameFromFile) - 8;
+        // on the title's line, clear of the description below it
+        float bx = ButtonR(g_x.right, headTop - 2, L"Add .exe…", icon::Folder, Btn::Subtle, K("addgame"), AddGameFromFile) - 8;
         float ax = bx - ButtonWidth(L"Add a running app", 0xE710);
-        ButtonR(bx, g_x.y - 54, L"Add a running app", 0xE710, Btn::Secondary, K("addrunning"), [ax, this_y = g_x.y - 22] { AddRunningApp(ax, this_y); });
+        ButtonR(bx, headTop - 2, L"Add a running app", 0xE710, Btn::Secondary, K("addrunning"), [ax, this_y = headTop + 32] { AddRunningApp(ax, this_y); });
     }
     if (list.empty()) {
         D2D1_RECT_F r = Section(L"", 96);
@@ -959,7 +961,7 @@ static void DrawGames() {
         float px = card.left + 18 + std::min(MeasureWidth(p->name, Format(14.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD)), card.right - card.left - 460) + 10;
         if (running) px += Pill(px, top + 13, L"Playing now", g_t.good) + 6;
         if (p->ownStyle) Pill(px, top + 13, L"Own preset", g_t.info);
-        g_c.Text(p->exe + L" · last played " + DateText(p->lastSeen) + L" · " + PlayTime(p->playSeconds) + L" in total",
+        g_c.Text(p->exe + L" · " + PlayTime(p->playSeconds) + L" played · last " + DateText(p->lastSeen),
                  Format(12), D2D1::RectF(card.left + 18, top + 34, card.right - 420, top + 52), g_t.subtext);
         std::wstring exe = p->exe;
         // toggles
@@ -1086,7 +1088,7 @@ static void DrawBenchmarks() {
     if (g_sel >= 0) {
         const bench::Run& a = g_runs[g_sel];
         const bench::Run* b = g_cmp >= 0 && g_cmp != g_sel ? &g_runs[g_cmp] : nullptr;
-        float h = 56 + 4 * 30 + 16 + 220 + 56;
+        float h = 64 + 24 + 4 * 30 + 12 + 220 + 66;   // header, table, graph, buttons
         D2D1_RECT_F r = Section(b ? L"COMPARE" : L"RUN", h);
         g_c.Text(a.game, Format(16, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(r.left + 18, r.top + 14, r.right - 300, r.top + 38), g_t.text);
         g_c.Text(DateText(a.when) + (a.gpu.empty() ? L"" : L" · " + a.gpu), Format(12), D2D1::RectF(r.left + 18, r.top + 36, r.right - 300, r.top + 54), g_t.subtext);
@@ -1424,7 +1426,7 @@ static void DrawSettings() {
         Invalidate();
     });
     Divider(s1.top + 64);
-    RowLabel(s1.top + 64, L"Start with admin rights", L"Frame capture and CPU temperature from sign-in, with no UAC prompt. Turn on from an admin Reticle.");
+    RowLabel(s1.top + 64, L"Start with admin rights", L"Frame capture and CPU temperature from sign-in, with no UAC prompt");
     Toggle(s1.right - 18, s1.top + 64 + 21, asAdmin, K("startadmin"), [asAdmin] {
         std::wstring err;
         if (!sys::SetStartup(true, !asAdmin, &err)) Toast(err);
