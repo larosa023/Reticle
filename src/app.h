@@ -36,6 +36,7 @@ extern AppState g_app;
 
 namespace app {
 HWND Create(HINSTANCE inst, bool openSettings, const updater::AfterUpdate& after, bool handedOver);
+void SetStartPage(const wchar_t* page);   // the page Settings opens on at start (--page)
 void FixPermissions(bool userAsked);    // one UAC prompt: admin startup task + Performance Log Users, then switch to the admin copy
 void OpenSettings(const wchar_t* page = nullptr);
 void ApplyHotkeys();                    // re-register after Settings changes them

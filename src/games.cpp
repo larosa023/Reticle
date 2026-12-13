@@ -118,10 +118,30 @@ std::wstring FriendlyName(const Window& w) {
     };
     if (ok(product)) return Trim(product);
     if (ok(desc)) return Trim(desc);
-    if (!w.title.empty() && w.title.size() < 60) return w.title;
-    std::wstring n = PathName(w.path);
+    // a window title only when it's a plain name: titles like "Game | 144 fps 6.9 ms/frame" change every second
+    if (!w.title.empty() && w.title.size() < 48 && !NameLooksDynamic(w.title)) return Trim(w.title);
+    return NameFromExe(w.path);
+}
+
+bool NameLooksDynamic(const std::wstring& s) {
+    int digits = 0;
+    for (wchar_t c : s) digits += iswdigit(c) ? 1 : 0;
+    return digits > 4 || IContains(s, L"fps") || IContains(s, L"ms/frame") || s.find(L'|') != std::wstring::npos ||
+           IContains(s, L"draws/") || IContains(s, L"FPS:");
+}
+
+std::wstring NameFromExe(const std::wstring& path) {
+    // "victory.exe" -> "Victory", "my_game-win64.exe" -> "My game"
+    std::wstring n = PathName(path);
     size_t dot = n.rfind(L'.');
-    return dot == std::wstring::npos ? n : n.substr(0, dot);
+    if (dot != std::wstring::npos) n = n.substr(0, dot);
+    for (const wchar_t* tail : {L"-win64-shipping", L"-shipping", L"_x64", L"-x64", L".x64", L"64"}) {
+        if (n.size() > wcslen(tail) + 2 && IEquals(n.substr(n.size() - wcslen(tail)), tail)) { n.erase(n.size() - wcslen(tail)); break; }
+    }
+    for (auto& c : n) if (c == L'_' || c == L'-') c = L' ';
+    n = Trim(n);
+    if (!n.empty()) n[0] = towupper(n[0]);
+    return n.empty() ? PathName(path) : n;
 }
 
 bool ProcessAlive(DWORD pid) {

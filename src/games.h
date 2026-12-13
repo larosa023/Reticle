@@ -24,6 +24,8 @@ bool Blocklisted(const std::wstring& exe);    // browsers, launchers, chat, edit
 bool InGameLibrary(const std::wstring& path); // steamapps\common, Epic Games, XboxGames…
 bool IsLauncher(const Window& w);             // "Minecraft Launcher", "…Launcher.exe": not a game by itself
 std::wstring FriendlyName(const Window& w);
+bool NameLooksDynamic(const std::wstring& s);   // a title with live numbers in it, not a name
+std::wstring NameFromExe(const std::wstring& path);
 bool ProcessAlive(DWORD pid);
 bool ClientRect(HWND hwnd, RECT& out, RECT* monitor, UINT* dpi);
 bool ExclusiveFullscreen();                   // a D3D app owns the screen (the overlay can't show)

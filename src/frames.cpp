@@ -325,13 +325,18 @@ std::vector<std::pair<DWORD, double>> ActiveProcesses() {
     return out;
 }
 
-static double LowFps(std::vector<float>& sortedDesc, double fraction) {
-    if (sortedDesc.empty()) return 0;
-    size_t n = std::max<size_t>(1, (size_t)(sortedDesc.size() * fraction));
-    double sum = 0;
-    for (size_t i = 0; i < n; ++i) sum += sortedDesc[i];
-    double avg = sum / n;
-    return avg > 0 ? 1000.0 / avg : 0;
+// Average FPS of the slowest 1% and 0.1% of frames, in O(n) (no full sort): partition the worst 1% to
+// the front, then the worst 0.1% within it.
+static void Lows(std::vector<float>& v, double& low1, double& low01) {
+    low1 = low01 = 0;
+    if (v.empty()) return;
+    size_t k1 = std::max<size_t>(1, v.size() / 100), k01 = std::max<size_t>(1, v.size() / 1000);
+    std::nth_element(v.begin(), v.begin() + (k1 - 1), v.end(), std::greater<float>());
+    std::nth_element(v.begin(), v.begin() + (k01 - 1), v.begin() + k1, std::greater<float>());
+    double s1 = 0, s01 = 0;
+    for (size_t i = 0; i < k1; ++i) { s1 += v[i]; if (i < k01) s01 += v[i]; }
+    low1 = s1 > 0 ? 1000.0 * k1 / s1 : 0;
+    low01 = s01 > 0 ? 1000.0 * k01 / s01 : 0;
 }
 
 Summary Summarize(const std::vector<float>& frameMs) {
@@ -343,60 +348,75 @@ Summary Summarize(const std::vector<float>& frameMs) {
     s.frames = frameMs.size();
     s.seconds = total / 1000.0;
     s.avgFps = total > 0 ? frameMs.size() * 1000.0 / total : 0;
-    std::vector<float> sorted = frameMs;
-    std::sort(sorted.begin(), sorted.end(), std::greater<float>());
-    s.low1 = LowFps(sorted, 0.01);
-    s.low01 = LowFps(sorted, 0.001);
+    std::vector<float> work = frameMs;
+    Lows(work, s.low1, s.low01);
     s.minFps = mx > 0 ? 1000.0 / mx : 0;
     s.maxFps = mn > 0 ? 1000.0 / mn : 0;
     return s;
 }
 
-void Snapshot(Live& out, size_t graphFrames) {
+void Snapshot(Live& out, size_t graphPoints) {
     static std::vector<float> window;
     static int64_t lowsAt = 0;
     static double low1 = 0, low01 = 0;
+    static std::vector<std::pair<int64_t, float>> graph;
     out.recent.clear();
     int64_t now = Now();
-    std::lock_guard<std::mutex> g(s_lock);
-    out.api = s_srcUsed == SrcDxgi ? L"DXGI" : s_srcUsed == SrcD3d9 ? L"D3D9" : s_srcUsed ? L"Vulkan/OpenGL" : L"";
-    if (s_frames.empty() || now - s_frames.back().qpc > s_qpf) {
-        out.valid = false;
-        out.fps = out.frameMs = 0;
-        out.low1 = low1;
-        out.low01 = low01;
-        if (s_frames.empty()) low1 = low01 = 0;
-        return;
+    bool needLows = false;
+    {
+        std::lock_guard<std::mutex> g(s_lock);
+        out.api = s_srcUsed == SrcDxgi ? L"DXGI" : s_srcUsed == SrcD3d9 ? L"D3D9" : s_srcUsed ? L"Vulkan/OpenGL" : L"";
+        if (s_frames.empty() || now - s_frames.back().qpc > s_qpf) {
+            out.valid = false;
+            out.fps = out.frameMs = 0;
+            if (s_frames.empty()) low1 = low01 = 0;
+            out.low1 = low1;
+            out.low01 = low01;
+            return;
+        }
+        out.valid = true;
+        // FPS over the last second; frame time over the last half second
+        double sum = 0, half = 0;
+        int n = 0, nh = 0;
+        graph.clear();
+        for (auto it = s_frames.rbegin(); it != s_frames.rend(); ++it) {
+            int64_t age = now - it->qpc;
+            if (age > s_qpf * 4) break;
+            graph.push_back({it->qpc, it->ms});           // the graph shows the last 4 seconds
+            if (age > s_qpf) continue;
+            sum += it->ms;
+            ++n;
+            if (age <= s_qpf / 2) { half += it->ms; ++nh; }
+        }
+        out.fps = sum > 0 ? n * 1000.0 / sum : 0;
+        out.frameMs = nh ? half / nh : (n ? sum / n : 0);
+        // the lows (last 30 s) are recomputed at most once a second, outside the lock
+        if (now - lowsAt > s_qpf) {
+            lowsAt = now;
+            needLows = true;
+            window.clear();
+            window.reserve(s_frames.size());
+            for (auto& f : s_frames) window.push_back(f.ms);
+        }
     }
-    out.valid = true;
-    // FPS: frames over the last second
-    double sum = 0;
-    int n = 0;
-    double half = 0;
-    int nh = 0;
-    for (auto it = s_frames.rbegin(); it != s_frames.rend(); ++it) {
-        if (now - it->qpc > s_qpf) break;
-        sum += it->ms;
-        ++n;
-        if (now - it->qpc <= s_qpf / 2) { half += it->ms; ++nh; }
-    }
-    out.fps = sum > 0 ? n * 1000.0 / sum : 0;
-    out.frameMs = nh ? half / nh : (n ? sum / n : 0);
-    // lows over the last 30 s, recomputed at most once a second
-    if (now - lowsAt > s_qpf) {
-        lowsAt = now;
-        window.clear();
-        window.reserve(s_frames.size());
-        for (auto& f : s_frames) window.push_back(f.ms);
-        std::sort(window.begin(), window.end(), std::greater<float>());
-        low1 = LowFps(window, 0.01);
-        low01 = LowFps(window, 0.001);
-    }
+    if (needLows) Lows(window, low1, low01);
     out.low1 = low1;
     out.low01 = low01;
-    size_t k = std::min(graphFrames, s_frames.size());
-    out.recent.reserve(k);
-    for (size_t i = s_frames.size() - k; i < s_frames.size(); ++i) out.recent.push_back(s_frames[i].ms);
+    // 4 seconds of frames as `graphPoints` columns, each keeping its slowest frame so stutter stays visible
+    if (graph.empty() || graphPoints < 2) return;
+    int64_t start = now - s_qpf * 4;
+    out.recent.assign(graphPoints, 0.0f);
+    std::vector<char> has(graphPoints, 0);
+    for (auto& p : graph) {
+        size_t b = (size_t)std::min<int64_t>((int64_t)graphPoints - 1, std::max<int64_t>(0, (p.first - start) * (int64_t)graphPoints / (s_qpf * 4)));
+        out.recent[b] = std::max(out.recent[b], p.second);
+        has[b] = 1;
+    }
+    // columns with no frame (low FPS) carry the previous value; drop the empty lead-in
+    size_t first = 0;
+    while (first < graphPoints && !has[first]) ++first;
+    for (size_t i = first + 1; i < graphPoints; ++i) if (!has[i]) out.recent[i] = out.recent[i - 1];
+    out.recent.erase(out.recent.begin(), out.recent.begin() + first);
 }
 
 void BenchStart() {

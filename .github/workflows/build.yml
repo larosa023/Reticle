@@ -126,6 +126,46 @@ jobs:
           path: overlay.png
           if-no-files-found: ignore
 
+      - name: Benchmark from the shortcut, and a screenshot of every Settings page
+        shell: pwsh
+        run: |
+          Get-Process TestGame -ErrorAction SilentlyContinue | Stop-Process
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $ms = New-Object System.IO.MemoryStream
+            $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+            "PAGE-$name-BEGIN"
+            [Convert]::ToBase64String($ms.ToArray()) -split '(.{2000})' | Where-Object { $_ }
+            "PAGE-$name-END"
+          }
+          $game = "$env:RUNNER_TEMP\SteamLibrary\steamapps\common\TestGame"
+          Start-Process -FilePath dist\Reticle.exe -ArgumentList '--tray'
+          Start-Sleep -Seconds 3
+          Start-Process -FilePath "$game\TestGame.exe"
+          Start-Sleep -Seconds 4
+          $sh = New-Object -ComObject WScript.Shell
+          $null = $sh.AppActivate((Get-Process TestGame).Id)
+          Start-Sleep -Milliseconds 500
+          $sh.SendKeys('%+b')
+          Start-Sleep -Seconds 6
+          $null = $sh.AppActivate((Get-Process TestGame).Id)
+          $sh.SendKeys('%+b')
+          Start-Sleep -Seconds 2
+          Shot 'result'
+          foreach ($p in 'home','overlay','crosshair','games','benchmarks','shortcuts','themes','settings') {
+            Start-Process -FilePath dist\Reticle.exe -ArgumentList "--page $p"
+            Start-Sleep -Milliseconds 1800
+            Shot $p
+          }
+          Get-Content "$env:LOCALAPPDATA\Reticle\reticle.log" | Select-Object -Last 15
+          Start-Process -FilePath dist\Reticle.exe -ArgumentList '--quit' -Wait
+          Get-Process TestGame -ErrorAction SilentlyContinue | Stop-Process
+          if (-not (Get-ChildItem "$env:LOCALAPPDATA\Reticle\benchmarks" -Recurse -Filter *.json -ErrorAction SilentlyContinue)) { throw "the benchmark wasn't saved" }
+
       - name: A normal (non-admin) launch hands over to the admin copy without a prompt
         shell: pwsh
         run: |

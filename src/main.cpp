@@ -4,6 +4,7 @@
 //   Reticle.exe --tray          start quietly in the tray (used at sign-in)
 //   Reticle.exe --quit          close the running copy (used by Hangar)
 //   Reticle.exe --version       exit 0 (smoke tests)
+//   Reticle.exe --page <name>   open Settings on a page: home, overlay, crosshair, games, benchmarks, shortcuts, themes, settings
 #include "common.h"
 #include "app.h"
 #include "config.h"
@@ -26,6 +27,15 @@ void ReacquireInstanceMutex() {
 }
 
 static bool HasArg(const wchar_t* cmd, const wchar_t* arg) { return wcsstr(cmd, arg) != nullptr; }
+
+static const wchar_t* kPages[] = {L"home", L"overlay", L"crosshair", L"games", L"benchmarks", L"shortcuts", L"themes", L"settings"};
+static int PageArg(const wchar_t* cmd) {
+    const wchar_t* p = wcsstr(cmd, L"--page ");
+    if (!p) return 0;
+    p += 7;
+    for (int i = 0; i < 8; ++i) if (!_wcsnicmp(p, kPages[i], wcslen(kPages[i]))) return i + 1;
+    return 0;
+}
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     if (HasArg(cmdLine, L"--version")) return 0;
@@ -59,7 +69,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
                 DWORD pid = 0;
                 GetWindowThreadProcessId(existing, &pid);
                 AllowSetForegroundWindow(pid);
-                PostMessageW(existing, WM_RETICLE_ACTIVATE, 0, 0);
+                PostMessageW(existing, WM_RETICLE_ACTIVATE, (WPARAM)PageArg(cmdLine), 0);
             }
         }
         return 0;
@@ -75,6 +85,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     net::Init();
 
     bool openSettings = !HasArg(cmdLine, L"--tray") && !after.active;
+    if (int page = PageArg(cmdLine)) app::SetStartPage(kPages[page - 1]);
     if (!app::Create(inst, openSettings, after, HasArg(cmdLine, L"--from-task") || HasArg(cmdLine, L"--elevated"))) {
         MessageBoxW(nullptr, L"Reticle couldn't start. Details are in reticle.log.", L"Reticle", MB_ICONERROR);
         return 1;

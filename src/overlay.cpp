@@ -97,8 +97,25 @@ static const wchar_t* kPanelClass = L"Reticle.larosa023.Overlay";
 static const wchar_t* kCrossClass = L"Reticle.larosa023.Crosshair";
 
 // The display the panel was dragged to, if it's still connected
+static bool FindMonitorNow(const std::wstring& device, RECT& rc, UINT& dpi);
+// cached for 2 s: the panel redraws up to 10 times a second
 static bool FindMonitor(const std::wstring& device, RECT& rc, UINT& dpi) {
+    static std::wstring lastDev;
+    static RECT lastRc{};
+    static UINT lastDpi = 96;
+    static bool lastFound = false;
+    static ULONGLONG at = 0;
     if (device.empty()) return false;
+    ULONGLONG now = GetTickCount64();
+    if (device != lastDev || now - at > 2000) {
+        lastDev = device;
+        at = now;
+        lastFound = FindMonitorNow(device, lastRc, lastDpi);
+    }
+    if (lastFound) { rc = lastRc; dpi = lastDpi; }
+    return lastFound;
+}
+static bool FindMonitorNow(const std::wstring& device, RECT& rc, UINT& dpi) {
     struct Ctx { const std::wstring* dev; RECT rc; UINT dpi; bool found; } c{&device, {}, 96, false};
     EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR hm, HDC, LPRECT, LPARAM lp) -> BOOL {
         auto* c = (Ctx*)lp;
@@ -403,7 +420,15 @@ static void RenderPanel() {
     // keep the width steady while numbers change; shrink only when the layout changes
     uint32_t key = s_style.stats ^ ((uint32_t)s_style.layout << 20) ^ ((uint32_t)(s_style.textSize * 4) << 22) ^ (s_result ? 1u << 31 : 0) ^ (s_moving ? 1u << 30 : 0);
     if (key != s_stickyKey) { s_stickyKey = key; s_stickyW = 0; }
-    s_stickyW = std::max(s_stickyW, std::ceil(W));
+    // grow at once; shrink only after the narrower width has held for 2 seconds (no jitter, no stuck-wide panel)
+    static ULONGLONG narrowSince = 0;
+    float need = std::ceil(W);
+    if (need >= s_stickyW) { s_stickyW = need; narrowSince = 0; }
+    else if (need < s_stickyW * 0.92f) {
+        ULONGLONG t = GetTickCount64();
+        if (!narrowSince) narrowSince = t;
+        else if (t - narrowSince > 2000) { s_stickyW = need; narrowSince = 0; }
+    } else narrowSince = 0;
     W = s_stickyW;
     H = std::ceil(H);
     if (!s_panel.Ensure((int)W, (int)H)) return;

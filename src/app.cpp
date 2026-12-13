@@ -39,6 +39,9 @@ static DWORD s_detectPid = 0;
 static int s_detectHits = 0, s_detectChecks = 0;
 static ULONGLONG s_lastPlayTick = 0;
 static std::vector<float> s_sampleGraph;
+static bool s_installRequested = false;
+static std::wstring s_startPage;
+void SetStartPage(const wchar_t* page) { s_startPage = page ? page : L""; }   // "Install" was clicked: install as soon as the download is verified
 static bool s_handedOver = false;          // started by the admin task / an admin restart
 static ULONGLONG s_gameSince = 0, s_lastAltCheck = 0;
 static bool s_framesLogged = false, s_noFramesLogged = false;
@@ -214,7 +217,7 @@ static void EndSession() {
 }
 
 static void BecomeGame(const games::Window& w, const wchar_t* why) {
-    RefreshCapture();   // capture stops 20 s after a game loses focus; back in the game it must restart
+    RefreshCapture();   // capture stops a minute after a game loses focus; back in the game it must restart
     s_gameSince = GetTickCount64();
     s_framesLogged = s_noFramesLogged = false;   // logged once each time the game comes to the front
     if (g_app.gamePid != w.pid) {
@@ -254,7 +257,7 @@ static void NotAGame(const wchar_t* why = L"") {
     Render();
     // keep capturing for a while (alt-tab back is common); stop when nothing needs it
     if (frames::GetStatus() == frames::Status::Running && !g_app.benching)
-        SetTimer(g_app.ctl, TIMER_CAPTURE_IDLE, 20000, nullptr);
+        SetTimer(g_app.ctl, TIMER_CAPTURE_IDLE, 60000, nullptr);
 }
 
 static void OnForeground() {
@@ -276,8 +279,7 @@ static void OnForeground() {
     GameProfile* p = FindGame(w.exe);
     Detect mode = p ? p->detect : Detect::Auto;
     if (mode == Detect::Never || (mode == Detect::Auto && games::Blocklisted(w.exe))) { NotAGame(w.exe.c_str()); return; }
-    if (mode == Detect::Always) { RefreshCapture(); BecomeGame(w, L"always"); return; }
-    RefreshCapture();
+    if (mode == Detect::Always) { BecomeGame(w, L"always"); return; }
     if (games::InGameLibrary(w.path) && !games::IsLauncher(w)) { BecomeGame(w, L"game library folder"); return; }
     // otherwise: is it rendering frames like a game?
     if (g_app.gameForeground) Log(L"game left the foreground: %ls", w.exe.c_str());
@@ -294,17 +296,26 @@ static void OnDetect() {
     games::Window w;
     if (!games::Describe(fg, w) || w.pid != s_detectPid) { KillTimer(g_app.ctl, TIMER_DETECT); return; }
     ++s_detectChecks;
-    bool capture = frames::GetStatus() == frames::Status::Running;
-    double rate = capture ? frames::PresentRate(w.pid) : 0;
     // "known" means you confirmed it (Always) or played it for a while; one false detection doesn't stick
     GameProfile* gp = FindGame(w.exe);
     bool known = gp && (gp->detect == Detect::Always || gp->playSeconds >= 600);
+    // A window that can't be a game yet (not fullscreen, never played) doesn't start a trace session:
+    // it's only watched in case it goes fullscreen (games often start windowed for a moment).
+    if (!w.coversMonitor && !known) {
+        s_detectHits = 0;
+        if (s_detectChecks >= 40) KillTimer(g_app.ctl, TIMER_DETECT);
+        return;
+    }
+    RefreshCapture();
+    bool capture = frames::GetStatus() == frames::Status::Running;
+    double rate = capture ? frames::PresentRate(w.pid) : 0;
     if (capture) {
         // a borderless/fullscreen window drawing 20+ frames a second for 3 seconds, or a game you've played before
         bool launcher = games::IsLauncher(w);
         if (rate >= 20 && !launcher && (w.coversMonitor || known)) ++s_detectHits; else s_detectHits = 0;
         int need = 6;
         if (s_detectHits >= need) { BecomeGame(w, L"rendering"); return; }
+        if (rate < 1 && s_detectChecks > 12) { KillTimer(g_app.ctl, TIMER_DETECT); return; }   // fullscreen but not rendering (a video, a dialog)
     } else if (w.coversMonitor && !games::IsLauncher(w) && s_detectChecks >= 2) {
         BecomeGame(w, L"fullscreen window");   // no frame data: borderless fullscreen is the best signal
         return;
@@ -315,7 +326,7 @@ static void OnDetect() {
 static void OnTick() {
     if (!g_app.gameForeground) { KillTimer(g_app.ctl, TIMER_TICK); return; }
     if (!IsWindow(g_app.game.hwnd)) { NotAGame(L"window closed"); return; }
-    frames::Snapshot(g_app.live, 240);
+    frames::Snapshot(g_app.live, 160);
     // one line per session in reticle.log, so "no FPS" reports can be diagnosed
     if (g_app.live.valid && !s_framesLogged) {
         s_framesLogged = true;
@@ -561,7 +572,7 @@ static void TryInstall(bool userAsked) {
 
 void InstallUpdateNow() {
     if (g_app.upd.kind == SelfUpdateState::Ready) TryInstall(true);
-    else updater::Check(g_app.ctl, true, true);
+    else { s_installRequested = true; updater::Check(g_app.ctl, true, true); }
 }
 
 // ---------------------------------------------------------------- frame capture permission
@@ -702,12 +713,18 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_HOTKEY: OnHotkey((int)wp); return 0;
         case WM_RETICLE_FOREGROUND: OnForeground(); return 0;
-        case WM_RETICLE_ACTIVATE: OpenSettings(); return 0;
+        case WM_RETICLE_ACTIVATE: {
+            static const wchar_t* pages[] = {nullptr, L"home", L"overlay", L"crosshair", L"games", L"benchmarks", L"shortcuts", L"themes", L"settings"};
+            OpenSettings(wp < 9 ? pages[wp] : nullptr);
+            return 0;
+        }
         case WM_RETICLE_QUIT: Quit(); return 0;
         case WM_RETICLE_SELF: {
             std::unique_ptr<SelfUpdateState> s((SelfUpdateState*)lp);
             g_app.upd = *s;
-            if (s->kind == SelfUpdateState::Ready && g_cfg.autoUpdate) TryInstall(false);
+            if (s->kind == SelfUpdateState::Ready && s_installRequested) { s_installRequested = false; TryInstall(true); }
+            else if (s->kind == SelfUpdateState::Ready && g_cfg.autoUpdate) TryInstall(false);
+            else if (s->kind == SelfUpdateState::Error || s->kind == SelfUpdateState::UpToDate) s_installRequested = false;
             ui::Invalidate();
             return 0;
         }
@@ -796,6 +813,18 @@ HWND Create(HINSTANCE inst, bool openSettings, const updater::AfterUpdate& after
     ChangeWindowMessageFilterEx(g_app.ctl, WM_RETICLE_QUIT, MSGFLT_ALLOW, nullptr);
 
     PruneSkippedVersions(RETICLE_VERSION);
+    // earlier versions could name a game after a window title full of live numbers; give those a real name
+    for (auto& kv : g_cfg.games) {
+        GameProfile& p = kv.second;
+        if (!games::NameLooksDynamic(p.name)) continue;
+        games::Window w;
+        w.path = p.path.empty() ? p.exe : p.path;
+        w.exe = p.exe;
+        std::wstring n = games::FriendlyName(w);
+        Log(L"settings: renaming \"%ls\" to \"%ls\"", p.name.c_str(), n.c_str());
+        p.name = n;
+        ConfigSaveSoon();
+    }
     sensors::Init();
     overlay::Init(inst);
     ThemeChanged();
@@ -820,7 +849,7 @@ HWND Create(HINSTANCE inst, bool openSettings, const updater::AfterUpdate& after
         SetTimer(g_app.ctl, TIMER_HEALTHY, 300, nullptr);
         Log(L"started after an update from %ls", after.fromVersion.c_str());
     }
-    if (openSettings) OpenSettings(after.active ? L"settings" : nullptr);
+    if (openSettings) OpenSettings(after.active ? L"settings" : s_startPage.empty() ? nullptr : s_startPage.c_str());
     SetTimer(g_app.ctl, TIMER_UPDATE, after.active ? 10 * 60 * 1000 : 30 * 1000, nullptr);
     PostMessageW(g_app.ctl, WM_RETICLE_FOREGROUND, 0, 0);   // a game may already be in front
     return g_app.ctl;

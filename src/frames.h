@@ -29,9 +29,9 @@ struct Live {
     double fps = 0, frameMs = 0;
     double low1 = 0, low01 = 0;     // average FPS of the slowest 1% / 0.1% of frames (last 30 s)
     const wchar_t* api = L"";       // "DXGI", "D3D9", "Vulkan/OpenGL"
-    std::vector<float> recent;      // the last frame times (ms), oldest first
+    std::vector<float> recent;      // the last 4 seconds of frame times (ms, slowest per column), oldest first
 };
-void Snapshot(Live& out, size_t graphFrames);
+void Snapshot(Live& out, size_t graphPoints);   // graph: the last 4 seconds in graphPoints columns
 
 double PresentRate(DWORD pid);
 std::vector<std::pair<DWORD, double>> ActiveProcesses();   // every process presenting right now, with its rate      // presents per second over the last ~second, any process (game detection)
