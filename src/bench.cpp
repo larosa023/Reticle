@@ -38,6 +38,8 @@ bool Save(Run& run, const std::vector<float>& frameMs) {
     v.Set(L"low01", json::Value::Num(run.s.low01));
     v.Set(L"minFps", json::Value::Num(run.s.minFps));
     v.Set(L"maxFps", json::Value::Num(run.s.maxFps));
+    v.Set(L"stutters", json::Value::Num(run.s.stutters));
+    v.Set(L"worstMs", json::Value::Num(run.s.worstMs));
     v.Set(L"avgCpu", json::Value::Num(run.avgCpu));
     v.Set(L"avgGpu", json::Value::Num(run.avgGpu));
     v.Set(L"maxCpuTemp", json::Value::Num(run.maxCpuTemp));
@@ -85,6 +87,8 @@ std::vector<Run> List() {
             r.s.low01 = v.GetNum(L"low01", 0);
             r.s.minFps = v.GetNum(L"minFps", 0);
             r.s.maxFps = v.GetNum(L"maxFps", 0);
+            r.s.stutters = (int)v.GetNum(L"stutters", -1);
+            r.s.worstMs = v.GetNum(L"worstMs", r.s.minFps > 0 ? 1000.0 / r.s.minFps : 0);
             r.avgCpu = (float)v.GetNum(L"avgCpu", -1);
             r.avgGpu = (float)v.GetNum(L"avgGpu", -1);
             r.maxCpuTemp = (float)v.GetNum(L"maxCpuTemp", -1);
@@ -119,12 +123,14 @@ bool Delete(const Run& run) {
 bool ExportCsv(const Run& run, const std::wstring& path) {
     std::vector<float> f;
     if (!LoadFrames(run, f)) return false;
-    std::string csv = "frame,time_s,frame_time_ms,fps\r\n";
+    std::vector<uint8_t> stutter;
+    frames::CountStutters(f, &stutter);
+    std::string csv = "frame,time_s,frame_time_ms,fps,stutter\r\n";
     double t = 0;
     char line[96];
     for (size_t i = 0; i < f.size(); ++i) {
         t += f[i] / 1000.0;
-        snprintf(line, sizeof(line), "%zu,%.4f,%.3f,%.1f\r\n", i + 1, t, f[i], f[i] > 0 ? 1000.0 / f[i] : 0.0);
+        snprintf(line, sizeof(line), "%zu,%.4f,%.3f,%.1f,%d\r\n", i + 1, t, f[i], f[i] > 0 ? 1000.0 / f[i] : 0.0, (int)stutter[i]);
         csv += line;
     }
     return WriteFileAtomic(path, csv);

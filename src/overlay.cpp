@@ -80,6 +80,7 @@ static bool s_result = false;
 static ULONGLONG s_resultUntil = 0;
 static bench::Run s_resultRun;
 static std::vector<float> s_resultGraph;     // downsampled frame times of the finished run
+static std::vector<uint8_t> s_resultMarks;   // 1 where a point of s_resultGraph holds a stutter
 static float s_stickyW = 0;
 static uint32_t s_stickyKey = 0;
 static ULONGLONG s_lastTopmost = 0;
@@ -263,6 +264,9 @@ static std::vector<Row> ResultRows() {
     rows.push_back({RowBig, L"AVG", {{Num(s.avgFps, 0), Value}, {L" fps", Dim}}});
     rows.push_back({RowText, L"1% LOW", {{Num(s.low1, 0), Value}, {L" fps", Dim}}});
     rows.push_back({RowText, L"0.1% LOW", {{Num(s.low01, 0), Value}, {L" fps", Dim}}});
+    if (s.stutters >= 0)
+        rows.push_back({RowText, L"STUTTERS", {{std::to_wstring(s.stutters), s.stutters ? Bad : Value},
+                                              {L"  worst ", Dim}, {Num(s.worstMs, 0), Value}, {L" ms", Dim}}});
     rows.push_back({RowText, L"LENGTH", {{Duration(s.seconds), Value}, {L"  " + std::to_wstring(s.frames) + L" frames", Dim}}});
     rows.push_back({RowResultGraph, L"", {}});
     return rows;
@@ -311,10 +315,12 @@ static void DrawSegs(Canvas& c, const std::vector<Seg>& segs, IDWriteTextFormat*
     }
 }
 
-static void DrawGraph(Canvas& c, const D2D1_RECT_F& r, const std::vector<float>& data, bool showAvg) {
+// marks: one byte per point, 1 where it holds a stutter (from the full frame list); null = find them in data
+static void DrawGraph(Canvas& c, const D2D1_RECT_F& r, const std::vector<float>& data, bool showAvg, const std::vector<uint8_t>* marks = nullptr) {
     if (data.size() < 2) return;
     float w = r.right - r.left, h = r.bottom - r.top;
-    std::vector<float> sorted(data);
+    static std::vector<float> sorted;   // reused: this runs on every overlay repaint
+    sorted.assign(data.begin(), data.end());
     std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 2, sorted.end());
     float median = sorted[sorted.size() / 2];
     float mx = *std::max_element(data.begin(), data.end());
@@ -322,17 +328,28 @@ static void DrawGraph(Canvas& c, const D2D1_RECT_F& r, const std::vector<float>&
     top = std::max(top, 4.0f);
     D2D1_COLOR_F accent = ToneColor(Accent);
     c.FillRound(r, 3 * Scale(), D2D1::ColorF(0, 0, 0, 0.18f));
+    static std::vector<uint8_t> found;
+    if (!marks || marks->size() != data.size()) {
+        frames::CountStutters(data, &found, median);
+        marks = &found;
+    }
+    float step = w / (float)(data.size() - 1);
+    auto Y = [&](float v) { return r.bottom - std::min(1.0f, v / top) * h; };
+    // stutters: a soft red column under each one, drawn first so the line stays on top
+    float bar = std::max(2.0f * Scale(), step);
+    for (size_t i = 0; i < data.size(); ++i)
+        if ((*marks)[i]) {
+            float x = r.left + i * step;
+            c.Fill(D2D1::RectF(std::max(r.left, x - bar / 2), Y(data[i]), std::min(r.right, x + bar / 2), r.bottom), Rgb(0xFF6B6B, 0.32f));
+        }
     // median line
-    float my = r.bottom - std::min(1.0f, median / top) * h;
-    if (showAvg) c.Line(r.left, my, r.right, my, Alpha(Rgb(s_style.textColor), 0.18f), 1);
+    if (showAvg) c.Line(r.left, Y(median), r.right, Y(median), Alpha(Rgb(s_style.textColor), 0.18f), 1);
     ID2D1PathGeometry* geo = nullptr;
     if (FAILED(d2d->CreatePathGeometry(&geo))) return;
     ID2D1GeometrySink* sink = nullptr;
     if (SUCCEEDED(geo->Open(&sink))) {
-        size_t n = data.size();
-        float step = w / (float)(n - 1);
-        sink->BeginFigure(D2D1::Point2F(r.left, r.bottom - std::min(1.0f, data[0] / top) * h), D2D1_FIGURE_BEGIN_HOLLOW);
-        for (size_t i = 1; i < n; ++i) sink->AddLine(D2D1::Point2F(r.left + i * step, r.bottom - std::min(1.0f, data[i] / top) * h));
+        sink->BeginFigure(D2D1::Point2F(r.left, Y(data[0])), D2D1_FIGURE_BEGIN_HOLLOW);
+        for (size_t i = 1; i < data.size(); ++i) sink->AddLine(D2D1::Point2F(r.left + i * step, Y(data[i])));
         sink->EndFigure(D2D1_FIGURE_END_OPEN);
         sink->Close();
         sink->Release();
@@ -340,14 +357,11 @@ static void DrawGraph(Canvas& c, const D2D1_RECT_F& r, const std::vector<float>&
         c.rt->DrawGeometry(geo, c.br, std::max(1.0f, 1.25f * Scale()));
     }
     geo->Release();
-    // spikes: frames over 2.5x the median
-    float step = w / (float)(data.size() - 1);
-    for (size_t i = 0; i < data.size(); ++i) {
-        if (data[i] > median * 2.5f && data[i] > median + 4) {
-            float x = r.left + i * step;
-            c.Line(x, r.bottom, x, r.bottom - std::min(1.0f, data[i] / top) * h, Rgb(0xFF6B6B, 0.85f), std::max(1.0f, Scale()));
-        }
-    }
+    // and a red dot on each stutter's peak
+    float dot = std::max(1.5f, 1.6f * Scale());
+    for (size_t i = 0; i < data.size(); ++i)
+        if ((*marks)[i] && (i == 0 || !(*marks)[i - 1] || data[i] >= data[i - 1]) && (i + 1 == data.size() || !(*marks)[i + 1] || data[i] > data[i + 1]))
+            c.Circle(r.left + i * step, Y(data[i]), dot, Rgb(0xFF6B6B));
 }
 
 static D2D1_RECT_F RefRect() { RECT r = PlaceRect(); return D2D1::RectF((float)r.left, (float)r.top, (float)r.right, (float)r.bottom); }
@@ -466,7 +480,7 @@ static void RenderPanel() {
             case RowResultGraph: {
                 D2D1_RECT_F g = D2D1::RectF(pad, y + f.ts * 0.15f, W - pad, y + f.ts * 0.15f + graphH);
                 if (r.kind == RowGraph) DrawGraph(c, g, g_app.live.recent, true);
-                else DrawGraph(c, g, s_resultGraph, true);
+                else DrawGraph(c, g, s_resultGraph, true, &s_resultMarks);
                 y += graphH + f.ts * 0.4f;
                 break;
             }
@@ -757,13 +771,19 @@ void Toast(const std::wstring& text, int ms) {
 void ShowResult(const bench::Run& run, const std::vector<float>& frameMs) {
     s_resultRun = run;
     // downsample to ~200 points, keeping each bucket's worst frame so spikes survive
+    // and marking a point wherever one of its frames was a stutter
+    std::vector<uint8_t> stutter;
+    frames::CountStutters(frameMs, &stutter);
     s_resultGraph.clear();
+    s_resultMarks.clear();
     size_t n = frameMs.size(), buckets = std::min<size_t>(200, n);
     for (size_t b = 0; b < buckets; ++b) {
         size_t a = b * n / buckets, e = std::max(a + 1, (b + 1) * n / buckets);
         float mx = 0;
-        for (size_t i = a; i < e && i < n; ++i) mx = std::max(mx, frameMs[i]);
+        uint8_t mark = 0;
+        for (size_t i = a; i < e && i < n; ++i) { mx = std::max(mx, frameMs[i]); mark |= stutter[i]; }
         s_resultGraph.push_back(mx);
+        s_resultMarks.push_back(mark);
     }
     s_result = true;
     s_resultUntil = GetTickCount64() + 10000;

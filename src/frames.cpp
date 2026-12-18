@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 
 #ifndef EVENT_TRACE_USE_MS_FLUSH_TIMER
 #define EVENT_TRACE_USE_MS_FLUSH_TIMER 0x00000010
@@ -339,6 +340,41 @@ static void Lows(std::vector<float>& v, double& low1, double& low01) {
     low01 = s01 > 0 ? 1000.0 * k01 / s01 : 0;
 }
 
+int CountStutters(const float* ms, size_t n, std::vector<uint8_t>* flags, float seed) {
+    if (flags) flags->assign(n, 0);
+    if (!n) return 0;
+    if (seed <= 0) {
+        float head[64];
+        size_t k = std::min<size_t>(64, n);
+        memcpy(head, ms, k * sizeof(float));
+        std::nth_element(head, head + k / 2, head + k);
+        seed = head[k / 2];
+    }
+    const size_t W = 32;
+    float ring[W];
+    for (float& r : ring) r = seed;
+    double sum = (double)seed * W;
+    size_t pos = 0;
+    int count = 0;
+    bool inSpike = false;
+    for (size_t i = 0; i < n; ++i) {
+        float ref = (float)(sum / W), f = ms[i];
+        bool spike = f >= ref * 2.5f && f - ref >= 6.0f;
+        if (spike) {
+            if (!inSpike) ++count;
+            if (flags) (*flags)[i] = 1;
+        }
+        inSpike = spike;
+        // a spike enters the average capped at the threshold, so one hitch doesn't hide the next,
+        // while a lasting drop in frame rate still becomes the new normal within a few frames
+        float add = std::min(f, ref * 2.5f);
+        sum += add - ring[pos];
+        ring[pos] = add;
+        pos = (pos + 1) % W;
+    }
+    return count;
+}
+
 Summary Summarize(const std::vector<float>& frameMs) {
     Summary s;
     if (frameMs.empty()) return s;
@@ -352,6 +388,8 @@ Summary Summarize(const std::vector<float>& frameMs) {
     Lows(work, s.low1, s.low01);
     s.minFps = mx > 0 ? 1000.0 / mx : 0;
     s.maxFps = mn > 0 ? 1000.0 / mn : 0;
+    s.worstMs = mx;
+    s.stutters = CountStutters(frameMs);
     return s;
 }
 

@@ -117,7 +117,7 @@ static void FillSample() {
     // sample numbers so the layout can be judged with no game running
     if (s_sampleGraph.empty()) {
         srand(7);
-        for (int i = 0; i < 240; ++i) s_sampleGraph.push_back(6.9f + (rand() % 100) / 100.0f - 0.5f + (i % 61 == 0 ? 9.0f : 0.0f));
+        for (int i = 0; i < 240; ++i) s_sampleGraph.push_back(6.9f + (rand() % 100) / 100.0f - 0.5f + (i % 61 == 0 ? 12.0f : 0.0f));
     }
     g_app.live.valid = true;
     g_app.live.fps = 144;

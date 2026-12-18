@@ -1014,20 +1014,27 @@ static void DrawRunGraph(const D2D1_RECT_F& r, const std::vector<float>& a, cons
     g_c.FillRound(r, 8, Mix(g_t.surface, g_t.bg, 0.5f));
     if (a.empty()) return;
     // plot FPS over time, bucketed to the width (worst frame per bucket keeps stutter visible)
-    auto series = [&](const std::vector<float>& f, size_t buckets, std::vector<float>& out) {
+    // and noting which slices hold a stutter
+    std::vector<uint8_t> flags;
+    auto series = [&](const std::vector<float>& f, size_t buckets, std::vector<float>& out, std::vector<uint8_t>& marks) {
         out.clear();
+        marks.clear();
+        frames::CountStutters(f, &flags);
         size_t n = f.size();
         for (size_t k = 0; k < buckets; ++k) {
             size_t s = k * n / buckets, e = std::max(s + 1, (k + 1) * n / buckets);
             float mx = 0;
-            for (size_t i = s; i < e && i < n; ++i) mx = std::max(mx, f[i]);
+            uint8_t m = 0;
+            for (size_t i = s; i < e && i < n; ++i) { mx = std::max(mx, f[i]); m |= flags[i]; }
             out.push_back(mx);
+            marks.push_back(m);
         }
     };
     size_t buckets = (size_t)std::max(20.0f, (r.right - r.left - 60) / 2);
     std::vector<float> sa, sb;
-    series(a, std::min(buckets, a.size()), sa);
-    if (!b.empty()) series(b, std::min(buckets, b.size()), sb);
+    std::vector<uint8_t> ma, mb;
+    series(a, std::min(buckets, a.size()), sa, ma);
+    if (!b.empty()) series(b, std::min(buckets, b.size()), sb, mb);
     std::vector<float> all(sa);
     all.insert(all.end(), sb.begin(), sb.end());
     std::sort(all.begin(), all.end());
@@ -1056,9 +1063,32 @@ static void DrawRunGraph(const D2D1_RECT_F& r, const std::vector<float>& a, cons
         }
         geo->Release();
     };
+    // stutters: a soft red column behind each one, then a red dot on its peak over the line
+    auto bands = [&](const std::vector<float>& s, const std::vector<uint8_t>& m) {
+        if (s.size() < 2) return;
+        float step = (rt - l) / (s.size() - 1), half = std::max(1.5f, step / 2);
+        for (size_t i = 0; i < s.size(); ++i)
+            if (m[i]) {
+                float x = l + i * step;
+                g_c.Fill(D2D1::RectF(std::max(l, x - half), bt - std::min(1.0f, s[i] / top) * (bt - t), std::min(rt, x + half), bt), Rgb(0xFF6B6B, 0.22f));
+            }
+    };
+    auto dots = [&](const std::vector<float>& s, const std::vector<uint8_t>& m) {
+        if (s.size() < 2) return;
+        float step = (rt - l) / (s.size() - 1);
+        for (size_t i = 0; i < s.size(); ++i)
+            if (m[i] && (i == 0 || !m[i - 1] || s[i] >= s[i - 1]) && (i + 1 == s.size() || !m[i + 1] || s[i] > s[i + 1]))
+                g_c.Circle(l + i * step, bt - std::min(1.0f, s[i] / top) * (bt - t), 3, Rgb(0xFF6B6B));
+    };
+    bands(sb, mb);
+    bands(sa, ma);
     if (!sb.empty()) plot(sb, Rgb(0xF2B84B, 0.9f));
     plot(sa, g_t.accent);
-    g_c.Text(L"Frame time over the run (worst frame per slice)", Format(11), D2D1::RectF(l, bt + 4, rt, r.bottom - 2), g_t.faint);
+    dots(sb, mb);
+    dots(sa, ma);
+    bool any = std::find(ma.begin(), ma.end(), 1) != ma.end() || std::find(mb.begin(), mb.end(), 1) != mb.end();
+    g_c.Text(any ? L"Frame time over the run (worst frame per slice) · red marks a stutter"
+                 : L"Frame time over the run (worst frame per slice)", Format(11), D2D1::RectF(l, bt + 4, rt, r.bottom - 2), g_t.faint);
 }
 
 static void DrawBenchmarks() {
@@ -1088,7 +1118,13 @@ static void DrawBenchmarks() {
     if (g_sel >= 0) {
         const bench::Run& a = g_runs[g_sel];
         const bench::Run* b = g_cmp >= 0 && g_cmp != g_sel ? &g_runs[g_cmp] : nullptr;
-        float h = 64 + 24 + 4 * 30 + 12 + 220 + 66;   // header, table, graph, buttons
+        // runs saved before stutters were counted get them from their frames
+        auto backfill = [](bench::Run& run, const std::vector<float>& f) {
+            if (run.s.stutters < 0 && !f.empty()) run.s.stutters = frames::CountStutters(f);
+        };
+        backfill(g_runs[g_sel], g_selFrames);
+        if (g_cmp >= 0) backfill(g_runs[g_cmp], g_cmpFrames);
+        float h = 64 + 24 + 5 * 30 + 12 + 220 + 66;   // header, table, graph, buttons
         D2D1_RECT_F r = Section(b ? L"COMPARE" : L"RUN", h);
         g_c.Text(a.game, Format(16, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(r.left + 18, r.top + 14, r.right - 300, r.top + 38), g_t.text);
         g_c.Text(DateText(a.when) + (a.gpu.empty() ? L"" : L" · " + a.gpu), Format(12), D2D1::RectF(r.left + 18, r.top + 36, r.right - 300, r.top + 54), g_t.subtext);
@@ -1108,16 +1144,26 @@ static void DrawBenchmarks() {
             {L"Average FPS", a.s.avgFps, b ? b->s.avgFps : 0, 1, true},
             {L"1% low", a.s.low1, b ? b->s.low1 : 0, 1, true},
             {L"0.1% low", a.s.low01, b ? b->s.low01 : 0, 1, true},
+            {L"Stutters", (double)a.s.stutters, b ? (double)b->s.stutters : 0, 0, false},
             {L"Length", a.s.seconds, b ? b->s.seconds : 0, 0, true},
         };
-        for (int i = 0; i < 4; ++i) {
+        auto text = [&](int i, double v) {
+            if (i == 3) return v < 0 ? std::wstring(L"—") : Fmt(v, 0);
+            return i == 4 ? Fmt(v, 0) + L" s" : Fmt(v, m[i].d);
+        };
+        for (int i = 0; i < 5; ++i) {
             g_c.Text(m[i].name, Format(13), D2D1::RectF(tx, ty, c1, ty + 26), g_t.subtext);
-            std::wstring va = i == 3 ? Fmt(m[i].va, 0) + L" s" : Fmt(m[i].va, m[i].d);
-            g_c.Text(va, Format(15, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(c1 + 16, ty, c2, ty + 26), g_t.text);
+            g_c.Text(text(i, m[i].va), Format(15, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(c1 + 16, ty, c2, ty + 26),
+                     i == 3 && m[i].va > 0 ? g_t.bad : g_t.text);
             if (b) {
-                std::wstring vb = i == 3 ? Fmt(m[i].vb, 0) + L" s" : Fmt(m[i].vb, m[i].d);
-                g_c.Text(vb, Format(15, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(c2 + 16, ty, c3, ty + 26), g_t.text);
-                if (i < 3 && m[i].vb > 0) {
+                g_c.Text(text(i, m[i].vb), Format(15, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(c2 + 16, ty, c3, ty + 26),
+                         i == 3 && m[i].vb > 0 ? g_t.bad : g_t.text);
+                if (i == 3 && m[i].va >= 0 && m[i].vb >= 0) {
+                    // fewer is better; shown as a count, since a percentage of 0 means nothing
+                    int d = (int)(m[i].va - m[i].vb);
+                    g_c.Text(d == 0 ? std::wstring(L"Same") : (d > 0 ? L"+" : L"") + std::to_wstring(d), Format(13, DWRITE_FONT_WEIGHT_SEMI_BOLD),
+                             D2D1::RectF(c3, ty, c3 + 120, ty + 26), d == 0 ? g_t.subtext : d < 0 ? g_t.good : g_t.bad);
+                } else if (i < 3 && m[i].vb > 0) {
                     double pct = (m[i].va - m[i].vb) / m[i].vb * 100;
                     bool better = pct >= 0;
                     g_c.Text((pct >= 0 ? L"+" : L"") + Fmt(pct, 1) + L"%", Format(13, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(c3, ty, c3 + 120, ty + 26),
@@ -1134,8 +1180,9 @@ static void DrawBenchmarks() {
         };
         side(r.top + 88, L"Frames", std::to_wstring(a.s.frames));
         side(r.top + 110, L"Min / max FPS", Fmt(a.s.minFps, 0) + L" / " + Fmt(a.s.maxFps, 0));
-        side(r.top + 132, L"Avg CPU / GPU", (a.avgCpu < 0 ? L"—" : Fmt(a.avgCpu, 0) + L"%") + L" / " + (a.avgGpu < 0 ? L"—" : Fmt(a.avgGpu, 0) + L"%"));
-        side(r.top + 154, L"Peak temps", TempText(a.maxCpuTemp) + L" / " + TempText(a.maxGpuTemp));
+        side(r.top + 132, L"Worst frame", a.s.worstMs > 0 ? Fmt(a.s.worstMs, 1) + L" ms" : L"—");
+        side(r.top + 154, L"Avg CPU / GPU", (a.avgCpu < 0 ? L"—" : Fmt(a.avgCpu, 0) + L"%") + L" / " + (a.avgGpu < 0 ? L"—" : Fmt(a.avgGpu, 0) + L"%"));
+        side(r.top + 176, L"Peak temps", TempText(a.maxCpuTemp) + L" / " + TempText(a.maxGpuTemp));
         D2D1_RECT_F gr = D2D1::RectF(r.left + 18, ty + 12, r.right - 18, ty + 12 + 220);
         DrawRunGraph(gr, g_selFrames, b ? g_cmpFrames : std::vector<float>());
         float by = r.bottom - 46, bx = r.right - 18;
@@ -1178,7 +1225,7 @@ static void DrawBenchmarks() {
         if (sel) g_c.FillRound(row, 8, Alpha(g_t.accent, 0.14f));
         else if (cmp) g_c.FillRound(row, 8, Rgb(0xF2B84B, 0.12f));
         else if (IsHover(k)) g_c.FillRound(row, 8, g_t.surfaceHover);
-        float cx = std::max(row.left + 200, row.right - 130 - 300);
+        float cx = std::max(row.left + 200, row.right - 130 - 400);
         g_c.Text(r.game, Format(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD), D2D1::RectF(row.left + 14, row.top + 6, cx - 16, row.top + 26), g_t.text);
         g_c.Text(DateText(r.when) + L" · " + Fmt(r.s.seconds, 0) + L" s", Format(12), D2D1::RectF(row.left + 14, row.top + 26, cx - 16, row.top + 44), g_t.subtext);
         auto col = [&](const std::wstring& label, const std::wstring& v) {
@@ -1189,6 +1236,7 @@ static void DrawBenchmarks() {
         col(L"AVG FPS", Fmt(r.s.avgFps, 0));
         col(L"1% LOW", Fmt(r.s.low1, 0));
         col(L"0.1% LOW", Fmt(r.s.low01, 0));
+        col(L"STUTTERS", r.s.stutters < 0 ? L"—" : std::to_wstring(r.s.stutters));
         int idx = (int)i;
         AddHot(row, k, [idx] {
             g_sel = idx;
