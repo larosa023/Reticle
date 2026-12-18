@@ -79,30 +79,32 @@ struct LayoutKeyHash {
         return x;
     }
 };
-struct LayoutEntry { IDWriteTextLayout* layout; unsigned lastFrame; };
+struct LayoutEntry { IDWriteTextLayout* layout; ULONGLONG lastUsed; };
 static std::unordered_map<LayoutKey, LayoutEntry, LayoutKeyHash> s_layouts;
 static std::unordered_map<LayoutKey, float, LayoutKeyHash> s_widths, s_heights;
-static unsigned s_frame = 0;
+static ULONGLONG s_frameAt = 0, s_prunedAt = 0;   // when the last frame was drawn / the cache last pruned
 
 IDWriteTextLayout* Layout(const std::wstring& s, IDWriteTextFormat* f, float w, float h) {
     if (!f || s.empty() || w <= 0 || h <= 0) return nullptr;
     LayoutKey k{f, (int)(w * 4 + 0.5f), (int)(h * 4 + 0.5f), s};
     auto it = s_layouts.find(k);
-    if (it != s_layouts.end()) { it->second.lastFrame = s_frame; return it->second.layout; }
+    if (it != s_layouts.end()) { it->second.lastUsed = s_frameAt; return it->second.layout; }
     IDWriteTextLayout* l = nullptr;
     if (FAILED(dw->CreateTextLayout(s.c_str(), (UINT32)s.size(), f, k.w / 4.0f, k.h / 4.0f, &l))) return nullptr;
-    s_layouts.emplace(std::move(k), LayoutEntry{l, s_frame});
+    s_layouts.emplace(std::move(k), LayoutEntry{l, s_frameAt});
     return l;
 }
 
 void FrameDone() {
-    ++s_frame;
+    s_frameAt = GetTickCount64();
     // a long window resize makes new sizes every frame; don't let that pile up
     if (s_layouts.size() > 12000) { ClearTextCaches(); return; }
-    // every ~4 seconds of frames, let go of layouts nobody drew lately (scrolled away, old text)
-    if (s_frame % 240 != 0 && s_layouts.size() < 6000) return;
+    // every 2 seconds, let go of layouts nobody drew in the last 4 (old numbers on the overlay, text scrolled
+    // away): by time, not frames, since the overlay draws a few times a second and Settings up to 60
+    if (s_frameAt - s_prunedAt < 2000 && s_layouts.size() < 6000) return;
+    s_prunedAt = s_frameAt;
     for (auto it = s_layouts.begin(); it != s_layouts.end();) {
-        if (s_frame - it->second.lastFrame > 240) { it->second.layout->Release(); it = s_layouts.erase(it); }
+        if (s_frameAt - it->second.lastUsed > 4000) { it->second.layout->Release(); it = s_layouts.erase(it); }
         else ++it;
     }
     if (s_widths.size() > 4000) s_widths.clear();
