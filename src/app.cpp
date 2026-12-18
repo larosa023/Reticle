@@ -468,6 +468,7 @@ static void OnSensors() {
             if (g_app.perf.latencyMs > 0) { g_app.latencySum += g_app.perf.latencyMs; ++g_app.latencyN; }
         }
     } else if (!s_preview || g_app.gamePid) {
+        gpubusy::Reset();   // nothing shows it: close the game's handle and any counter query until it's wanted again
         g_app.perf = gpubusy::Reading{};
     }
     if (s_preview) {
