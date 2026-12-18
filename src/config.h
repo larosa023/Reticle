@@ -19,10 +19,13 @@ enum Stat : uint32_t {
     StatRam        = 1u << 11,
     StatClock      = 1u << 12,
     StatSession    = 1u << 13,
+    StatGpuBusy    = 1u << 14,   // GPU busy and what limits the game (GPU, CPU or a cap)
+    StatLatency    = 1u << 15,   // estimated input-to-screen latency
 };
-constexpr int kStatCount = 14;
-constexpr uint32_t kDefaultStats = StatFps | StatFrameTime | StatGraph | StatLows | StatCpuUse | StatCpuTemp | StatGpuUse |
-                                   StatGpuTemp | StatVram | StatRam;
+constexpr int kStatCount = 16;
+constexpr uint32_t kAllStats = (1u << kStatCount) - 1;
+constexpr uint32_t kDefaultStats = StatFps | StatFrameTime | StatGraph | StatLows | StatGpuBusy | StatLatency | StatCpuUse | StatCpuTemp |
+                                   StatGpuUse | StatGpuTemp | StatVram | StatRam;
 const wchar_t* StatName(int bit);         // "FPS", "Frame time"...
 const wchar_t* StatHint(int bit);
 

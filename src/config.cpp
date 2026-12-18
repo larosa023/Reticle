@@ -16,6 +16,7 @@ Config::Config() {
 static const wchar_t* kStatNames[kStatCount] = {
     L"FPS", L"Frame time", L"Frame-time graph", L"1% and 0.1% lows", L"CPU usage", L"CPU temperature",
     L"GPU usage", L"GPU temperature", L"GPU clock", L"GPU power", L"VRAM", L"RAM", L"Clock", L"Session length",
+    L"GPU busy and limit", L"Latency (estimate)",
 };
 static const wchar_t* kStatHints[kStatCount] = {
     L"Frames per second, averaged over the last second",
@@ -25,6 +26,8 @@ static const wchar_t* kStatHints[kStatCount] = {
     L"All cores", L"Needs admin and the PawnIO driver",
     L"Busiest engine, any GPU", L"Where the driver reports it", L"Core clock", L"Board power (NVIDIA and AMD)", L"Dedicated memory, used and total",
     L"Used and total system memory", L"The time of day", L"How long you've been playing this session",
+    L"How hard the game works the GPU, and whether the GPU or the CPU holds it back (any GPU)",
+    L"About how long from your input to the frame on screen, worked out from frame time and GPU busy",
 };
 const wchar_t* StatName(int bit) { return bit >= 0 && bit < kStatCount ? kStatNames[bit] : L""; }
 const wchar_t* StatHint(int bit) { return bit >= 0 && bit < kStatCount ? kStatHints[bit] : L""; }
@@ -54,7 +57,9 @@ static OverlayStyle ReadStyle(const json::Value* v, const OverlayStyle& def) {
     OverlayStyle s = def;
     if (!v || v->type != json::Value::Object) return s;
     s.layout = (Layout)Clamp<int>(v->GetNum(L"layout", (int)s.layout), 0, 2);
-    s.stats = (uint32_t)v->GetNum(L"stats", s.stats);
+    // stats added since the settings were saved start the way the default has them
+    uint32_t known = (uint32_t)v->GetNum(L"statsKnown", (1u << 14) - 1);   // settings from before 0.3 knew 14 stats
+    s.stats = ((uint32_t)v->GetNum(L"stats", s.stats) & known) | (def.stats & ~known);
     s.anchor = (Anchor)Clamp<int>(v->GetNum(L"anchor", (int)s.anchor), 0, 4);
     s.customX = Clamp<float>(v->GetNum(L"x", s.customX), 0.0f, 1.0f);
     s.customY = Clamp<float>(v->GetNum(L"y", s.customY), 0.0f, 1.0f);
@@ -72,6 +77,7 @@ static json::Value WriteStyle(const OverlayStyle& s) {
     json::Value v = json::Value::MakeObject();
     v.Set(L"layout", json::Value::Num((int)s.layout));
     v.Set(L"stats", json::Value::Num(s.stats));
+    v.Set(L"statsKnown", json::Value::Num(kAllStats));
     v.Set(L"anchor", json::Value::Num((int)s.anchor));
     v.Set(L"x", json::Value::Num(s.customX));
     v.Set(L"y", json::Value::Num(s.customY));

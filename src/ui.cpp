@@ -484,14 +484,18 @@ static void DrawHome() {
     // live readings
     float gap = 12, w = (g_x.right - g_x.left - gap * 3) / 4, y = g_x.y;
     const frames::Live& L = g_app.live;
+    const gpubusy::Reading& P = g_app.perf;
     const sensors::Reading& S = g_app.sens;
     bool live = g_app.gamePid && L.valid && frames::GetStatus() == frames::Status::Running;
+    bool limit = live && P.valid && P.limit != gpubusy::Limit::None;
     StatTile(D2D1::RectF(g_x.left, y, g_x.left + w, y + 92), L"FPS", live ? Fmt(L.fps, 0) : L"—",
-             live ? L"1% low " + Fmt(L.low1, 0) + L" · " + L.api : (g_app.gamePid ? L"while the game is in front" : L"no game"));
+             live ? L"1% low " + Fmt(L.low1, 0) + L" · " + (limit && P.latencyMs > 0 ? L"~" + Fmt(P.latencyMs, 0) + L" ms latency" : std::wstring(L.api))
+                  : (g_app.gamePid ? L"while the game is in front" : L"no game"));
     StatTile(D2D1::RectF(g_x.left + (w + gap), y, g_x.left + w * 2 + gap, y + 92), L"CPU", S.cpuUse < 0 ? L"—" : Fmt(S.cpuUse, 0) + L"%",
              TempText(S.cpuTemp));
     StatTile(D2D1::RectF(g_x.left + (w + gap) * 2, y, g_x.left + w * 3 + gap * 2, y + 92), L"GPU", S.gpuUse < 0 ? L"—" : Fmt(S.gpuUse, 0) + L"%",
-             !sensors::HasGpu() ? L"no GPU readings"
+             limit ? std::wstring(gpubusy::LimitText(P.limit)) + L" · busy " + Fmt(P.busyPct, 0) + L"%"
+             : !sensors::HasGpu() ? L"no GPU readings"
              : TempText(S.gpuTemp) + L" · " + (S.gpuPower >= 0 ? Fmt(S.gpuPower, 0) + L" W" : S.gpuClock >= 0 ? Fmt(S.gpuClock, 0) + L" MHz" : L"—"));
     StatTile(D2D1::RectF(g_x.left + (w + gap) * 3, y, g_x.right, y + 92), L"MEMORY", S.ramUsed < 0 ? L"—" : Fmt(S.ramUsed / 1024, 1) + L" GB",
              S.vramUsed < 0 ? L"of " + Fmt(S.ramTotal / 1024, 0) + L" GB" : L"VRAM " + Fmt(S.vramUsed / 1024, 1) + L" / " + Fmt(S.vramTotal / 1024, 0) + L" GB");
@@ -1188,6 +1192,8 @@ static void DrawBenchmarks() {
         side(r.top + 132, L"Worst frame", a.s.worstMs > 0 ? Fmt(a.s.worstMs, 1) + L" ms" : L"—");
         side(r.top + 154, L"Avg CPU / GPU", (a.avgCpu < 0 ? L"—" : Fmt(a.avgCpu, 0) + L"%") + L" / " + (a.avgGpu < 0 ? L"—" : Fmt(a.avgGpu, 0) + L"%"));
         side(r.top + 176, L"Peak temps", TempText(a.maxCpuTemp) + L" / " + TempText(a.maxGpuTemp));
+        if (a.gpuBound >= 0) side(r.top + 198, L"GPU-bound", Fmt(a.gpuBound, 0) + L"% of the run");
+        if (a.latency > 0) side(r.top + 220, L"Latency", L"~" + Fmt(a.latency, 0) + L" ms (est.)");
         D2D1_RECT_F gr = D2D1::RectF(r.left + 18, ty + 12, r.right - 18, ty + 12 + 220);
         DrawRunGraph(gr, g_selFrames, b ? g_cmpFrames : std::vector<float>());
         float by = r.bottom - 46, bx = r.right - 18;

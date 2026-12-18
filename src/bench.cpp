@@ -44,6 +44,9 @@ bool Save(Run& run, const std::vector<float>& frameMs) {
     v.Set(L"avgGpu", json::Value::Num(run.avgGpu));
     v.Set(L"maxCpuTemp", json::Value::Num(run.maxCpuTemp));
     v.Set(L"maxGpuTemp", json::Value::Num(run.maxGpuTemp));
+    v.Set(L"gpuBusy", json::Value::Num(run.gpuBusy));
+    v.Set(L"gpuBound", json::Value::Num(run.gpuBound));
+    v.Set(L"latency", json::Value::Num(run.latency));
     v.Set(L"cpu", json::Value::Str(run.cpu));
     v.Set(L"gpu", json::Value::Str(run.gpu));
     v.Set(L"app", json::Value::Str(std::wstring(L"Reticle ") + RETICLE_VERSION));
@@ -93,6 +96,9 @@ std::vector<Run> List() {
             r.avgGpu = (float)v.GetNum(L"avgGpu", -1);
             r.maxCpuTemp = (float)v.GetNum(L"maxCpuTemp", -1);
             r.maxGpuTemp = (float)v.GetNum(L"maxGpuTemp", -1);
+            r.gpuBusy = (float)v.GetNum(L"gpuBusy", -1);
+            r.gpuBound = (float)v.GetNum(L"gpuBound", -1);
+            r.latency = (float)v.GetNum(L"latency", -1);
             r.cpu = v.GetStr(L"cpu");
             r.gpu = v.GetStr(L"gpu");
             out.push_back(r);

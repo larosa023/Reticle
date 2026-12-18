@@ -194,6 +194,7 @@ static std::vector<Row> BuildRows(bool compact) {
     std::vector<Row> rows;
     const OverlayStyle& st = s_style;
     const frames::Live& L = g_app.live;
+    const gpubusy::Reading& P = g_app.perf;
     const sensors::Reading& S = g_app.sens;
     uint32_t on = st.stats;
     bool capture = frames::GetStatus() == frames::Status::Running;
@@ -223,6 +224,17 @@ static std::vector<Row> BuildRows(bool compact) {
         bool have = L.low1 > 0;
         if (compact) add(RowText, L"1%", {{have ? Num(L.low1, 0) : L"—", Value}, {L"  0.1% ", Dim}, {have ? Num(L.low01, 0) : L"—", Value}});
         else add(RowText, L"LOWS", {{have ? Num(L.low1, 0) : L"—", Value}, {L" 1%   ", Dim}, {have ? Num(L.low01, 0) : L"—", Value}, {L" 0.1%", Dim}});
+    }
+    if (on & StatGpuBusy) {
+        // what holds the game back, and how busy the GPU is (the frame time above is the other half)
+        bool lim = P.valid && P.limit != gpubusy::Limit::None && L.valid;
+        std::wstring busy = P.valid ? Num(P.busyPct, 0) : L"—";
+        if (compact) add(RowText, L"LIMIT", {{lim ? gpubusy::LimitWord(P.limit) : L"—", Value}, {L" ", Dim}, {busy, Value}, {L"%", Dim}});
+        else add(RowText, L"LIMIT", {{lim ? gpubusy::LimitWord(P.limit) : L"—", Value}, {L"   GPU busy ", Dim}, {busy, Value}, {L"%", Dim}});
+    }
+    if (on & StatLatency) {
+        bool have = P.valid && P.latencyMs > 0 && L.valid;
+        add(RowText, compact ? L"LAT" : L"LATENCY", {{have ? L"~" + Num(P.latencyMs, 0) : L"—", Value}, {L" ms", Dim}});
     }
     if (on & (StatCpuUse | StatCpuTemp)) {
         std::vector<Seg> s;
@@ -268,6 +280,9 @@ static std::vector<Row> ResultRows() {
     if (s.stutters >= 0)
         rows.push_back({RowText, L"STUTTERS", {{std::to_wstring(s.stutters), s.stutters ? Bad : Value},
                                               {L"  worst ", Dim}, {Num(s.worstMs, 0), Value}, {L" ms", Dim}}});
+    if (s_resultRun.gpuBound >= 0)
+        rows.push_back({RowText, L"GPU-BOUND", {{Num(s_resultRun.gpuBound, 0), Value}, {L"% of the run", Dim}}});
+    if (s_resultRun.latency > 0) rows.push_back({RowText, L"LATENCY", {{L"~" + Num(s_resultRun.latency, 0), Value}, {L" ms", Dim}}});
     rows.push_back({RowText, L"LENGTH", {{Duration(s.seconds), Value}, {L"  " + std::to_wstring(s.frames) + L" frames", Dim}}});
     rows.push_back({RowResultGraph, L"", {}});
     return rows;

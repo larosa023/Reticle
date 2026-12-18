@@ -3,6 +3,7 @@
 #include "common.h"
 #include "games.h"
 #include "frames.h"
+#include "gpubusy.h"
 #include "sensors.h"
 #include "updater.h"
 #include "bench.h"
@@ -21,11 +22,13 @@ struct AppState {
     bool exclusiveFullscreen = false;
     // readings
     frames::Live live;
+    gpubusy::Reading perf;              // GPU busy, what limits the game, estimated latency
     sensors::Reading sens;
     // benchmark
     bool benching = false;
     std::wstring benchExe, benchGame;
     double cpuSum = 0, gpuSum = 0; int cpuN = 0, gpuN = 0; float cpuTempMax = -1, gpuTempMax = -1;
+    double busySum = 0, latencySum = 0; int busyN = 0, latencyN = 0, limitN = 0, gpuBoundN = 0;
     // updates
     SelfUpdateState upd;
     bool updateDeferredForGame = false;

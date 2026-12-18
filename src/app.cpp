@@ -98,6 +98,14 @@ static bool OverlayWanted() {
     GameProfile* p = Profile();
     return g_cfg.overlayOn && p && p->overlay;
 }
+// GPU busy is read only while something shows it: the overlay (when that stat is on), Settings, a benchmark
+static bool PerfWanted() {
+    if (!g_app.gamePid) return false;
+    if (g_app.benching || ui::IsOpen()) return true;
+    if (!g_app.gameForeground || !OverlayWanted()) return false;
+    const OverlayStyle& st = StyleFor(g_app.game.exe);
+    return st.layout != Layout::Minimal && (st.stats & (StatGpuBusy | StatLatency));
+}
 static bool CrosshairWanted() {
     GameProfile* p = Profile();
     return p && p->crosshair;
@@ -125,6 +133,10 @@ static void FillSample() {
     g_app.live.low1 = 118;
     g_app.live.low01 = 96;
     g_app.live.recent = s_sampleGraph;
+    g_app.perf.valid = true;
+    g_app.perf.busyPct = 97;
+    g_app.perf.limit = gpubusy::Limit::Gpu;
+    gpubusy::Estimate(0.97, 144, 144, false, gpubusy::Limit::Gpu, g_app.perf);
 }
 
 static void Render();
@@ -226,6 +238,8 @@ static void EndSession(bool closed = false) {
     g_app.gameForeground = false;
     g_app.sessionStart = 0;
     frames::SetTarget(0);
+    gpubusy::Reset();
+    g_app.perf = gpubusy::Reading{};
     KillTimer(g_app.ctl, TIMER_ALIVE);
     overlay::Hide();
     overlay::HideCrosshair();
@@ -418,6 +432,17 @@ static void OnSensors() {
     }
     // Settings shows the running game's numbers even while Settings is the window in front
     if ((ui::IsOpen() || s_preview) && g_app.gamePid && !g_app.gameForeground) frames::Snapshot(g_app.live, 160);
+    if (PerfWanted()) {
+        DWORD pid = frames::Target() ? frames::Target() : g_app.gamePid;   // the process that renders
+        gpubusy::Sample(pid, g_app.game.hwnd, g_app.live, g_app.perf);
+        if (g_app.benching && g_app.perf.valid) {
+            g_app.busySum += g_app.perf.busyPct; ++g_app.busyN;
+            if (g_app.perf.limit != gpubusy::Limit::None) { ++g_app.limitN; if (g_app.perf.limit == gpubusy::Limit::Gpu) ++g_app.gpuBoundN; }
+            if (g_app.perf.latencyMs > 0) { g_app.latencySum += g_app.perf.latencyMs; ++g_app.latencyN; }
+        }
+    } else if (!s_preview || g_app.gamePid) {
+        g_app.perf = gpubusy::Reading{};
+    }
     if (s_preview) {
         if (!(g_app.gamePid && g_app.live.valid)) FillSample();
         overlay::Redraw();
@@ -440,6 +465,8 @@ void StartBenchmark() {
     g_app.cpuSum = g_app.gpuSum = 0;
     g_app.cpuN = g_app.gpuN = 0;
     g_app.cpuTempMax = g_app.gpuTempMax = -1;
+    g_app.busySum = g_app.latencySum = 0;
+    g_app.busyN = g_app.latencyN = g_app.limitN = g_app.gpuBoundN = 0;
     frames::BenchStart();
     SetTimer(g_app.ctl, TIMER_SENSORS, 1000, nullptr);
     KillTimer(g_app.ctl, TIMER_CAPTURE_IDLE);
@@ -462,6 +489,9 @@ void StopBenchmark(bool save) {
     run.avgGpu = g_app.gpuN ? (float)(g_app.gpuSum / g_app.gpuN) : -1;
     run.maxCpuTemp = g_app.cpuTempMax;
     run.maxGpuTemp = g_app.gpuTempMax;
+    run.gpuBusy = g_app.busyN ? (float)(g_app.busySum / g_app.busyN) : -1;
+    run.gpuBound = g_app.limitN ? 100.0f * g_app.gpuBoundN / g_app.limitN : -1;
+    run.latency = g_app.latencyN ? (float)(g_app.latencySum / g_app.latencyN) : -1;
     run.cpu = sensors::CpuName();
     run.gpu = sensors::GpuName();
     if (bench::Save(run, f)) overlay::ShowResult(run, f);
@@ -541,7 +571,7 @@ void PreviewOverlay(bool on) {
         sensors::Sample(g_app.sens);
     } else {
         overlay::EndMove();
-        if (!g_app.gameForeground) { overlay::Hide(); g_app.live = frames::Live{}; }
+        if (!g_app.gameForeground) { overlay::Hide(); g_app.live = frames::Live{}; g_app.perf = gpubusy::Reading{}; }
     }
     OverlayChanged();
 }

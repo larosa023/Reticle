@@ -13,6 +13,9 @@ struct Run {
     long long when = 0;         // unix seconds
     frames::Summary s;
     float avgCpu = -1, avgGpu = -1, maxCpuTemp = -1, maxGpuTemp = -1;
+    float gpuBusy = -1;         // average GPU busy, %
+    float gpuBound = -1;        // share of the run the GPU was the limit, %
+    float latency = -1;         // average estimated latency, ms
     std::wstring cpu, gpu;
     std::wstring dir;           // folder holding the files
 };

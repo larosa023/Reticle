@@ -18,11 +18,11 @@ Reticle shows FPS, frame times and your hardware stats over your game, like the 
 
 ## Features
 
-- **Overlay**: FPS, frame time with a small live graph, 1% and 0.1% lows, CPU usage and temperature, GPU usage, temperature, clock, power and VRAM (NVIDIA, AMD and Intel), RAM, the time and session length. Each one can be turned on or off.
+- **Overlay**: FPS, frame time with a small live graph, 1% and 0.1% lows, GPU busy with what holds the game back (GPU, CPU or an FPS cap), estimated latency, CPU usage and temperature, GPU usage, temperature, clock, power and VRAM (NVIDIA, AMD and Intel), RAM, the time and session length. Each one can be turned on or off.
 - **Layouts**: full panel, compact one-line or FPS only. Pick a corner or drag it anywhere, and set the text size, background opacity and colors. Labels can follow your theme's accent color.
 - **Per-game presets**: each game remembers its own overlay, crosshair and layout automatically. You can also edit a game's preset on the Overlay page.
 - **Automatic**: detects the game in the foreground and shows the overlay only while a game is focused. Games in Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot and other library folders are recognized right away, and anything else that renders like a game is picked up after a couple of seconds. You can mark any app *Always* or *Never* on the Games page.
-- **Benchmarks**: press a shortcut to record a run and press it again to stop, or set it to stop after 30 s, 60 s, 2 min or 5 min. You get average FPS, 1% and 0.1% lows and a frame-time graph. Runs are saved per game, and you can compare any two side by side or export a run as CSV.
+- **Benchmarks**: press a shortcut to record a run and press it again to stop, or set it to stop after 30 s, 60 s, 2 min or 5 min. You get average FPS, 1% and 0.1% lows, how much of the run the GPU was the limit, average latency and a frame-time graph. Runs are saved per game, and you can compare any two side by side or export a run as CSV.
 - **Crosshair**: dot, cross, circle, T or your own PNG, with size, gap, thickness, color, outline and opacity settings. It stays centered on the game window, and you turn it on or off per game.
 - **Shortcuts** (all changeable): show or hide the overlay `Alt+Shift+O` · cycle layouts `Alt+Shift+L` · start or stop a benchmark `Alt+Shift+B` · crosshair on or off `Alt+Shift+X`
 - **Themes**: the 14 suite themes (Dark with Mica by default, Light, Windows, Midnight, Glass, Frost, Twilight, Forest, Sunset, Ocean, Rose, Graphite, Paper, Mist), accent colors, and your own theme files in Hangar's format. They all switch live.
@@ -34,6 +34,8 @@ Reticle shows FPS, frame times and your hardware stats over your game, like the 
 Reticle **never injects into games and never hooks DirectX, Vulkan or OpenGL**. It doesn't even open the game's process memory. It only asks Windows which window is in front and what its exe is called.
 
 - **Frame data** comes from **ETW** (Event Tracing for Windows), the same way Intel's PresentMon gets it. Windows' graphics stack already logs every present call (`Microsoft-Windows-DXGI`, `-D3D9` and `-DxgKrnl`), and Reticle listens to those events. It works for DirectX 9 through 12, Vulkan and OpenGL.
+- **GPU busy** is how much of each second the game kept its busiest GPU engine working. Windows already counts that for every process (the numbers behind Task Manager's GPU column), and Reticle reads it once a second while the stat is on screen. It works on NVIDIA, AMD and Intel. Near 100% means the GPU is the limit; well below means the CPU is, or an FPS cap or V-sync when frames come at a steady pace.
+- **Latency** is an estimate built from the frame time and GPU busy: the CPU's frame, a queued frame when the GPU is the limit, the GPU's work, and half a refresh to reach the screen. It doesn't include the mouse or the monitor's own delay, and it isn't measured per frame like NVIDIA Reflex.
 - **The overlay and crosshair** are separate transparent, click-through, always-on-top windows. Windows composes them over the game.
 - There's no FPS limiter, because limiting frames needs injection.
 
@@ -51,7 +53,7 @@ Without permission the overlay still shows CPU, GPU, RAM and the rest (you can t
 ## Light on resources
 
 - **No game, no work**: Reticle runs no timers while no game is in front. It waits for Windows to report a foreground change, and it stops the trace session 20 seconds after the last game leaves.
-- **In game**: the overlay is drawn with Direct2D into a small bitmap 4 times a second (adjustable from 0.1 s to 1 s), and sensors are read once a second. That's a fraction of a millisecond each time, well under 1% of one core, with no GPU work in the game's process.
+- **In game**: the overlay is drawn with Direct2D into a small bitmap 4 times a second (adjustable from 0.1 s to 1 s), and sensors (and GPU busy, when it's shown) are read once a second. That's a fraction of a millisecond each time, well under 1% of one core, with no GPU work in the game's process.
 - **One ~0.9 MB exe**: no runtime, no services, no accounts, no telemetry. Reticle only connects to GitHub to check for updates. The Settings window is freed when you close it.
 
 ## Install
@@ -90,6 +92,7 @@ Pushes that don't change the version don't create a release.
 | NVML | NVIDIA GPU usage, temperature, clock, power, VRAM |
 | D3DKMT (Windows) | AMD and Intel GPU usage, VRAM, temperature and clock |
 | ADL | AMD board power, temperature and clock |
+| D3DKMT statistics | GPU busy per game on any GPU, as in Task Manager |
 | [PawnIO](https://github.com/namazso/PawnIO) | CPU temperature (AMD SMN / Intel MSR) |
 | WinHTTP | Update checks (reads Hangar's release index first, then the GitHub API) |
 
@@ -100,6 +103,7 @@ src/
   main.cpp       single instance, command line
   app.cpp        tray, shortcuts, game detection, timers, benchmarks, updates
   frames.cpp     ETW frame capture and statistics
+  gpubusy.cpp    GPU busy, CPU/GPU limit and latency estimate
   sensors.cpp    CPU, GPU (NVML, D3DKMT, ADL), RAM, CPU temperature (PawnIO)
   games.cpp      foreground window → game?
   overlay.cpp    overlay and crosshair windows
