@@ -684,7 +684,7 @@ static void DrawOverlay() {
              {0x0E0E12, 0x000000, 0x1B2230, 0x24182A});
 
     // units
-    D2D1_RECT_F s4 = Section(L"UNITS AND BEHAVIOR", 64 * 4);
+    D2D1_RECT_F s4 = Section(L"UNITS AND BEHAVIOR", 64 * 5);
     RowLabel(s4.top, L"Temperature", L"");
     Segmented(s4.right - 18, s4.top + 16, {L"°C", L"°F"}, g_cfg.tempF ? 1 : 0, "tempunit", [](int i) { g_cfg.tempF = i == 1; ConfigSaveSoon(); app::OverlayChanged(); Invalidate(); });
     Divider(s4.top + 64);
@@ -696,6 +696,9 @@ static void DrawOverlay() {
     Divider(s4.top + 192);
     RowLabel(s4.top + 192, L"Turn the overlay on for newly found games", L"Off: new games are listed on the Games page and you pick which get the overlay");
     Toggle(s4.right - 18, s4.top + 192 + 21, g_cfg.overlayNewGames, K("newgames"), [] { g_cfg.overlayNewGames = !g_cfg.overlayNewGames; ConfigSaveSoon(); Invalidate(); });
+    Divider(s4.top + 256);
+    RowLabel(s4.top + 256, L"Show a summary when a game closes", L"Average FPS, lows and peak temperatures in a small card you can click away");
+    Toggle(s4.right - 18, s4.top + 256 + 21, g_cfg.sessionSummary, K("sessionsum"), [] { g_cfg.sessionSummary = !g_cfg.sessionSummary; ConfigSaveSoon(); Invalidate(); });
 
     g_c.Text(L"The overlay is a separate see-through window on top of the game. It works over borderless and windowed games; exclusive fullscreen hides it.",
              Format(12, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true), D2D1::RectF(g_x.left, g_x.y - 10, g_x.right, g_x.y + 24), g_t.faint);

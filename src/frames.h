@@ -61,4 +61,10 @@ inline int CountStutters(const std::vector<float>& ms, std::vector<uint8_t>* fla
     return CountStutters(ms.data(), ms.size(), flags, seed);
 }
 
+// The whole game session (for the summary card when the game closes): every frame of the target while
+// collecting, kept as a fixed-size histogram (framehist.h), so a long session costs no extra memory.
+void SessionReset();                // a new game session began
+void SessionCollect(bool on);       // on while the game is in front
+Summary SessionSummary();           // avg FPS, 1% / 0.1% lows, min/max, stutters, worst frame over the session so far
+
 } // namespace frames

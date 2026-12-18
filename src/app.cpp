@@ -198,10 +198,30 @@ void RefreshCapture() {
     ui::Invalidate();
 }
 
-static void EndSession() {
+// The summary card when a game closes: only after a real session (a minute or more) with something to show
+static void ShowSessionSummary() {
+    if (!g_cfg.sessionSummary || !g_app.sessionStart) return;
+    overlay::SessionCard card;
+    card.game = g_app.gameName;
+    card.played = (GetTickCount64() - g_app.sessionStart) / 1000.0;
+    card.fps = frames::SessionSummary();
+    if (card.fps.frames < 300) card.fps = frames::Summary{};
+    card.stutters = card.fps.frames ? card.fps.stutters : -1;
+    card.cpuTempMax = g_app.sessCpuTempMax;
+    card.gpuTempMax = g_app.sessGpuTempMax;
+    Log(L"session summary: %ls, %.0f s, avg %.1f fps, 1%% %.1f, 0.1%% %.1f, %zu frames, %d stutters, cpu peak %.0f, gpu peak %.0f", g_app.game.exe.c_str(),
+        card.played, card.fps.avgFps, card.fps.low1, card.fps.low01, card.fps.frames, card.stutters, card.cpuTempMax, card.gpuTempMax);
+    if (card.played < 60 || (!card.fps.frames && card.cpuTempMax < 0 && card.gpuTempMax < 0)) return;
+    if (GameRunning()) return;   // something else fullscreen (another game, a presentation) took over
+    overlay::ShowSessionCard(card, MonitorFromRect(&g_app.game.monitor, MONITOR_DEFAULTTOPRIMARY));
+}
+
+static void EndSession(bool closed = false) {
     if (!g_app.gamePid) return;
     if (g_app.benching) StopBenchmark(true);
     Log(L"game session ended: %ls", g_app.game.exe.c_str());
+    frames::SessionCollect(false);
+    if (closed) ShowSessionSummary();
     g_app.gamePid = 0;
     g_app.gameForeground = false;
     g_app.sessionStart = 0;
@@ -224,6 +244,8 @@ static void BecomeGame(const games::Window& w, const wchar_t* why) {
         if (g_app.gamePid) EndSession();
         g_app.gamePid = w.pid;
         g_app.sessionStart = GetTickCount64();
+        g_app.sessCpuTempMax = g_app.sessGpuTempMax = -1;
+        frames::SessionReset();
         s_framesLogged = s_noFramesLogged = false;
         bool isNew = FindGame(w.exe) == nullptr;
         GameProfile& p = EnsureGame(w.exe, games::FriendlyName(w), w.path);
@@ -235,6 +257,8 @@ static void BecomeGame(const games::Window& w, const wchar_t* why) {
     }
     g_app.game = w;
     g_app.gameForeground = true;
+    overlay::HideSessionCard();
+    frames::SessionCollect(true);
     if (GameProfile* p = FindGame(w.exe)) p->lastSeen = (long long)time(nullptr);
     frames::SetTarget(w.pid);
     overlay::SetStyle(StyleFor(w.exe));
@@ -252,6 +276,7 @@ static void BecomeGame(const games::Window& w, const wchar_t* why) {
 static void NotAGame(const wchar_t* why = L"") {
     if (g_app.gameForeground) Log(L"game left the foreground: %ls", why);
     g_app.gameForeground = false;
+    frames::SessionCollect(false);
     KillTimer(g_app.ctl, TIMER_DETECT);
     StopTimers();
     Render();
@@ -292,6 +317,7 @@ static void OnForeground() {
     }
     if (g_app.gameForeground) Log(L"game left the foreground: %ls", w.exe.c_str());
     g_app.gameForeground = false;
+    frames::SessionCollect(false);
     overlay::Hide();
     overlay::HideCrosshair();
     s_detectPid = w.pid;
@@ -384,6 +410,8 @@ static void OnSensors() {
     if (g_app.gameForeground) {
         ULONGLONG now = GetTickCount64();
         if (GameProfile* p = Profile()) p->playSeconds += (now - s_lastPlayTick) / 1000.0;
+        g_app.sessCpuTempMax = std::max(g_app.sessCpuTempMax, g_app.sens.cpuTemp);
+        g_app.sessGpuTempMax = std::max(g_app.sessGpuTempMax, g_app.sens.gpuTemp);
         s_lastPlayTick = now;
         static int n = 0;
         if (++n % 5 == 0) g_app.exclusiveFullscreen = games::ExclusiveFullscreen();
@@ -746,7 +774,7 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case TIMER_SENSORS: OnSensors(); break;
                 case TIMER_DETECT: OnDetect(); break;
                 case TIMER_ALIVE:
-                    if (!games::ProcessAlive(g_app.gamePid)) EndSession();
+                    if (!games::ProcessAlive(g_app.gamePid)) EndSession(true);
                     break;
                 case TIMER_CAPTURE_IDLE:
                     KillTimer(hwnd, TIMER_CAPTURE_IDLE);

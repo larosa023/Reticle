@@ -17,6 +17,7 @@ struct AppState {
     std::wstring gameName;
     DWORD gamePid = 0;
     ULONGLONG sessionStart = 0;         // GetTickCount64 when this game session began
+    float sessCpuTempMax = -1, sessGpuTempMax = -1;   // peaks this session, while the game was in front
     bool exclusiveFullscreen = false;
     // readings
     frames::Live live;

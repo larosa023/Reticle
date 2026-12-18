@@ -27,6 +27,18 @@ void Toast(const std::wstring& text, int ms = 1600); // a short line at the top 
 void SetHintOnly(bool on);            // draw only the toast/notes, no stats (the overlay is off for this app)
 void ShowResult(const bench::Run& run, const std::vector<float>& frameMs);   // 10-second summary card
 
+// The card shown when a game closes: its own small window at the bottom right of the game's screen.
+// Click it to dismiss; it goes by itself after 20 seconds. The window exists only while it shows.
+struct SessionCard {
+    std::wstring game;
+    double played = 0;                 // seconds
+    frames::Summary fps;               // fps.frames == 0: no frame data
+    float cpuTempMax = -1, gpuTempMax = -1;
+    int stutters = -1;                 // -1: not counted
+};
+void ShowSessionCard(const SessionCard& card, HMONITOR monitor);
+void HideSessionCard();
+
 // move mode: the panel takes the mouse; dragging moves it and snaps to corners
 void BeginMove(std::function<void(Anchor, float, float, const std::wstring&)> done);   // monitor "" = the game's screen
 std::wstring MonitorLabel(const std::wstring& device);   // "Display 2" for \\.\DISPLAY2

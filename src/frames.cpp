@@ -1,6 +1,7 @@
 // Reticle - frame timing from ETW (see frames.h)
 #include "frames.h"
 #include "util.h"
+#include "framehist.h"
 #include <evntrace.h>
 #include <evntcons.h>
 #include <mutex>
@@ -71,6 +72,45 @@ static std::deque<Frame> s_frames;             // last ~30 s
 static bool s_bench = false;
 static int64_t s_benchStart = 0;
 static std::vector<float> s_benchFrames;
+// CountStutters fed one frame at a time, for the session (whose frames aren't kept): the first 64 frames
+// are held to find the typical frame time, then each frame updates the same 32-frame moving average.
+struct StutterStream {
+    float head[64], ring[32];
+    size_t n = 0, pos = 0;
+    double sum = 0;
+    bool inSpike = false;
+    int count = 0;
+    void Clear() { n = pos = 0; sum = 0; inSpike = false; count = 0; }
+    void Step(float f) {
+        float ref = (float)(sum / 32), add = std::min(f, ref * 2.5f);
+        bool spike = f >= ref * 2.5f && f - ref >= 6.0f;
+        if (spike && !inSpike) ++count;
+        inSpike = spike;
+        sum += add - ring[pos];
+        ring[pos] = add;
+        pos = (pos + 1) % 32;
+    }
+    void Add(float f) {
+        if (n < 64) {
+            head[n++] = f;
+            if (n < 64) return;
+            float sorted[64];
+            memcpy(sorted, head, sizeof(sorted));
+            std::nth_element(sorted, sorted + 32, sorted + 64);
+            for (float& r : ring) r = sorted[32];
+            sum = (double)sorted[32] * 32;
+            for (float h : head) Step(h);
+            return;
+        }
+        Step(f);
+    }
+    int Count() const { return n < 64 ? CountStutters(head, n) : count; }
+};
+
+static FrameHist s_game;                      // the game session (guarded by s_lock)
+static StutterStream s_gameStutters;
+static bool s_sessionOn = false;
+static int64_t s_sessionFrom = 0;              // presents before this (alt-tab back) don't count
 
 // presents per second for every process (game detection). Runtime (DXGI/D3D9) and kernel presents
 // are counted separately so one frame isn't counted twice; the higher rate wins.
@@ -114,6 +154,7 @@ static void OnPresent(DWORD pid, int src, int64_t qpc) {
         if (ms < 5000) {
             s_frames.push_back({qpc, ms});
             if (s_bench) s_benchFrames.push_back(ms);
+            if (s_sessionOn && s_lastQpc >= s_sessionFrom) { s_game.Add(ms); s_gameStutters.Add(ms); }
         }
         while (!s_frames.empty() && (qpc - s_frames.front().qpc > s_qpf * 30 || s_frames.size() > 120000)) s_frames.pop_front();
     }
@@ -455,6 +496,35 @@ void Snapshot(Live& out, size_t graphPoints) {
     while (first < graphPoints && !has[first]) ++first;
     for (size_t i = first + 1; i < graphPoints; ++i) if (!has[i]) out.recent[i] = out.recent[i - 1];
     out.recent.erase(out.recent.begin(), out.recent.begin() + first);
+}
+
+void SessionReset() {
+    std::lock_guard<std::mutex> g(s_lock);
+    s_game.Clear();
+    s_gameStutters.Clear();
+}
+
+void SessionCollect(bool on) {
+    std::lock_guard<std::mutex> g(s_lock);
+    // the first frame after coming back spans the time away (or the capture restart): not the game's
+    if (on && !s_sessionOn) s_sessionFrom = Now();
+    s_sessionOn = on;
+}
+
+Summary SessionSummary() {
+    std::lock_guard<std::mutex> g(s_lock);
+    Summary s;
+    s.frames = (size_t)s_game.frames;
+    if (!s.frames) return s;
+    s.seconds = s_game.totalMs / 1000.0;
+    s.avgFps = s_game.AvgFps();
+    s.low1 = s_game.Low(0.01);
+    s.low01 = s_game.Low(0.001);
+    s.minFps = s_game.maxMs > 0 ? 1000.0 / s_game.maxMs : 0;
+    s.maxFps = s_game.minMs > 0 ? 1000.0 / s_game.minMs : 0;
+    s.stutters = s_gameStutters.Count();
+    s.worstMs = s_game.maxMs;
+    return s;
 }
 
 void BenchStart() {

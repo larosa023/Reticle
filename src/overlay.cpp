@@ -94,6 +94,7 @@ static Anchor s_moveAnchor = Anchor::TopLeft;
 static float s_moveX = 0, s_moveY = 0;
 static ID2D1Bitmap* s_crossBmp = nullptr;
 
+static HINSTANCE s_inst = nullptr;
 static const wchar_t* kPanelClass = L"Reticle.larosa023.Overlay";
 static const wchar_t* kCrossClass = L"Reticle.larosa023.Crosshair";
 
@@ -275,8 +276,7 @@ static std::vector<Row> ResultRows() {
 // ---------------------------------------------------------------- drawing
 struct Fonts { IDWriteTextFormat *label, *value, *big, *banner; float ts; };
 
-static Fonts MakeFonts() {
-    float ts = s_style.textSize * Scale();
+static Fonts MakeFontsFor(float ts) {
     Fonts f;
     f.ts = ts;
     f.label = Format(std::round(ts * 0.78f * 2) / 2, DWRITE_FONT_WEIGHT_BOLD);
@@ -285,6 +285,7 @@ static Fonts MakeFonts() {
     f.banner = Format(std::round(ts * 0.85f * 2) / 2, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     return f;
 }
+static Fonts MakeFonts() { return MakeFontsFor(s_style.textSize * Scale()); }
 
 static D2D1_COLOR_F ToneColor(Tone t) {
     D2D1_COLOR_F text = Rgb(s_style.textColor);
@@ -713,12 +714,14 @@ static HWND MakeLayered(HINSTANCE inst, const wchar_t* cls) {
 }
 
 bool Init(HINSTANCE inst) {
+    s_inst = inst;
     s_panel.hwnd = MakeLayered(inst, kPanelClass);
     s_cross.hwnd = MakeLayered(inst, kCrossClass);
     return s_panel.hwnd && s_cross.hwnd;
 }
 
 void Shutdown() {
+    HideSessionCard();
     SafeRelease(s_crossBmp);
     s_panel.Free();
     s_cross.Free();
@@ -788,6 +791,154 @@ void ShowResult(const bench::Run& run, const std::vector<float>& frameMs) {
     s_result = true;
     s_resultUntil = GetTickCount64() + 10000;
     RenderPanel();
+}
+
+// ---------------------------------------------------------------- session card
+// A separate small window (not click-through) created only while the card shows, so the panel keeps
+// following the game and nothing is left in memory once it's gone.
+static Surface s_card;
+static SessionCard s_cardData;
+static HMONITOR s_cardMon = nullptr;
+static const wchar_t* kCardClass = L"Reticle.larosa023.SessionCard";
+constexpr UINT kCardMs = 20000;
+
+static std::wstring Played(double secs) {
+    long long m = (long long)(secs / 60 + 0.5);
+    if (m < 1) return L"under a minute";
+    if (m < 60) return std::to_wstring(m) + L" min";
+    return std::to_wstring(m / 60) + L" h" + (m % 60 ? L" " + std::to_wstring(m % 60) + L" min" : L"");
+}
+
+// rows built through one out-of-line helper: brace-initialized segments cost kilobytes of inlined code
+__declspec(noinline) static void Put(std::vector<Row>& rows, RowKind kind, const wchar_t* label, std::wstring text, Tone tone) {
+    if (kind != RowText || rows.empty() || label) rows.push_back({kind, label ? label : L"", {}});
+    rows.back().segs.push_back({std::move(text), tone});
+}
+
+static std::vector<Row> CardRows() {
+    const SessionCard& c = s_cardData;
+    std::vector<Row> rows;
+    Put(rows, RowBanner, nullptr, c.game.size() > 32 ? c.game.substr(0, 31) + L"…" : c.game, Accent);
+    Put(rows, RowText, nullptr, L"   " + Played(c.played), Dim);
+    if (c.fps.frames) {
+        Put(rows, RowBig, L"AVG", Num(c.fps.avgFps, 0), Value);
+        Put(rows, RowText, nullptr, L" fps", Dim);
+        Put(rows, RowText, L"LOWS", Num(c.fps.low1, 0), Value);
+        Put(rows, RowText, nullptr, L" 1%   ", Dim);
+        Put(rows, RowText, nullptr, Num(c.fps.low01, 0), Value);
+        Put(rows, RowText, nullptr, L" 0.1%", Dim);
+    }
+    if (c.stutters >= 0) Put(rows, RowText, L"STUTTERS", std::to_wstring(c.stutters), c.stutters ? Warn : Value);
+    for (int gpu = 0; gpu < 2; ++gpu) {
+        float t = gpu ? c.gpuTempMax : c.cpuTempMax;
+        if (t < 0) continue;
+        bool first = rows.back().label != L"PEAK";
+        Put(rows, RowText, first ? L"PEAK" : nullptr, first ? L"CPU " : L"   GPU ", Dim);
+        if (first && gpu) rows.back().segs.back().text = L"GPU ";
+        Put(rows, RowText, nullptr, Temp(t, false), gpu ? TempTone(t, 78, 85) : TempTone(t, 80, 90));
+    }
+    return rows;
+}
+
+static void RenderCard() {
+    if (!s_card.hwnd) return;
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetMonitorInfoW(s_cardMon, &mi)) {
+        s_cardMon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+        GetMonitorInfoW(s_cardMon, &mi);
+    }
+    UINT dx = 96, dy = 96;
+    if (FAILED(GetDpiForMonitor(s_cardMon, MDT_EFFECTIVE_DPI, &dx, &dy))) dx = 96;
+    float sc = dx / 96.0f;
+    Fonts f = MakeFontsFor(std::clamp(s_style.textSize, 12.0f, 15.0f) * sc);
+    std::vector<Row> rows = CardRows();
+    float pad = std::round(f.ts * 0.9f), rowH = std::round(f.ts * 1.5f), bigH = std::round(f.ts * 2.15f);
+    float gapX = std::round(f.ts * 0.75f), closeW = std::round(f.ts * 1.6f);
+    float labelW = 0, valueW = 0, bannerW = 0, H = pad * 2;
+    for (auto& r : rows) {
+        if (r.kind == RowBanner) bannerW = std::max(bannerW, SegsWidth(r.segs, f.banner, f.banner) + closeW);
+        else {
+            labelW = std::max(labelW, MeasureWidth(r.label, f.label));
+            valueW = std::max(valueW, SegsWidth(r.segs, r.kind == RowBig ? f.big : f.value, f.label));
+        }
+        H += r.kind == RowBig ? bigH : r.kind == RowBanner ? rowH + f.ts * 0.3f : rowH;
+    }
+    float W = std::ceil(std::max({labelW + gapX + valueW, bannerW, 200 * sc}) + pad * 2);
+    H = std::ceil(H);
+    if (!s_card.Ensure((int)W, (int)H)) return;
+
+    Canvas c{s_card.rt, s_card.br};
+    s_card.rt->BeginDraw();
+    s_card.rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+    D2D1_RECT_F box = D2D1::RectF(0, 0, W, H);
+    c.FillRound(box, 10 * sc, Rgb(s_style.bgColor, 0.94f));
+    c.StrokeRound(box, 10 * sc, Alpha(Rgb(s_style.textColor), 0.12f), 1);
+    // the close mark (the whole card dismisses on a click)
+    float cx = W - pad - closeW * 0.3f, cy = pad + rowH * 0.5f, k = f.ts * 0.3f;
+    c.Line(cx - k, cy - k, cx + k, cy + k, ToneColor(Dim), std::max(1.0f, 1.25f * sc));
+    c.Line(cx - k, cy + k, cx + k, cy - k, ToneColor(Dim), std::max(1.0f, 1.25f * sc));
+    float y = pad, vx = pad + labelW + gapX;
+    for (auto& r : rows) {
+        switch (r.kind) {
+            case RowBanner:
+                DrawSegs(c, r.segs, f.banner, f.banner, pad, y, rowH, false);
+                y += rowH + f.ts * 0.3f;
+                break;
+            default: {
+                bool big = r.kind == RowBig;
+                float h = big ? bigH : rowH;
+                c.Text(r.label, f.label, D2D1::RectF(pad, y + (big ? bigH * 0.12f : 0), vx, y + h), ToneColor(Accent));
+                DrawSegs(c, r.segs, big ? f.big : f.value, f.label, vx, y, h, false);
+                y += h;
+                break;
+            }
+        }
+    }
+    HRESULT hr = s_card.rt->EndDraw();
+    FrameDone();
+    if (hr == (HRESULT)D2DERR_RECREATE_TARGET) { s_card.Discard(); return; }
+    float m = 16 * sc;
+    s_card.Present((int)(mi.rcWork.right - m - W), (int)(mi.rcWork.bottom - m - H));
+}
+
+static LRESULT CALLBACK CardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+        case WM_SETCURSOR: SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE;
+        case WM_LBUTTONUP:
+        case WM_RBUTTONUP:
+        case WM_TIMER:
+            HideSessionCard();
+            return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void ShowSessionCard(const SessionCard& card, HMONITOR monitor) {
+    s_cardData = card;
+    s_cardMon = monitor;
+    if (!s_card.hwnd) {
+        WNDCLASSEXW wc{sizeof(wc)};
+        wc.lpfnWndProc = CardProc;
+        wc.hInstance = s_inst;
+        wc.lpszClassName = kCardClass;
+        RegisterClassExW(&wc);   // fails harmlessly once registered
+        s_card.hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kCardClass,
+                                      L"Reticle session summary", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, s_inst, nullptr);
+        if (!s_card.hwnd) return;
+    }
+    RenderCard();
+    ShowWindow(s_card.hwnd, SW_SHOWNOACTIVATE);
+    SetTimer(s_card.hwnd, 1, kCardMs, nullptr);
+}
+
+void HideSessionCard() {
+    if (!s_card.hwnd) return;
+    HWND h = s_card.hwnd;
+    KillTimer(h, 1);
+    s_card.Free();
+    s_card.hwnd = nullptr;
+    DestroyWindow(h);
 }
 
 void BeginMove(std::function<void(Anchor, float, float, const std::wstring&)> done) {
