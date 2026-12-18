@@ -2,7 +2,10 @@
 //   CPU usage        GetSystemTimes
 //   CPU temperature  the PawnIO driver (the same signed driver and modules Ember/LibreHardwareMonitor use):
 //                    AMD Zen: SMN THM_TCON_CUR_TMP · Intel: IA32_PACKAGE_THERM_STATUS. Needs admin.
-//   GPU              NVIDIA's NVML (nvml.dll, installed with every GeForce driver)
+//   GPU              NVIDIA: NVML (nvml.dll, installed with every GeForce driver)
+//                    AMD, Intel, any other: Windows' own GPU counters (D3DKMT, as Task Manager), plus AMD's ADL
+//                    (atiadlxx.dll) on a Radeon for board power. Every library is loaded at runtime, so a missing
+//                    driver only means "—".
 //   RAM              GlobalMemoryStatusEx
 #pragma once
 #include "common.h"
@@ -23,6 +26,9 @@ void Shutdown();
 void Sample(Reading& r);                 // ~once a second
 CpuTempState CpuTemp();
 bool HasNvidia();
+bool HasGpu();                           // any GPU readings at all
+bool HasGpuPower();                      // watts (NVIDIA, and AMD through ADL)
+std::wstring GpuSource();                // "NVIDIA's NVML", "Windows' GPU counters", ...
 std::wstring GpuName();
 std::wstring CpuName();
 bool PawnIoInstalled();

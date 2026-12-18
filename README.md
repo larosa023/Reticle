@@ -18,7 +18,7 @@ Reticle shows FPS, frame times and your hardware stats over your game, like the 
 
 ## Features
 
-- **Overlay**: FPS, frame time with a small live graph, 1% and 0.1% lows, CPU usage and temperature, GPU usage, temperature, clock, power and VRAM (NVIDIA), RAM, the time and session length. Each one can be turned on or off.
+- **Overlay**: FPS, frame time with a small live graph, 1% and 0.1% lows, CPU usage and temperature, GPU usage, temperature, clock, power and VRAM (NVIDIA, AMD and Intel), RAM, the time and session length. Each one can be turned on or off.
 - **Layouts**: full panel, compact one-line or FPS only. Pick a corner or drag it anywhere, and set the text size, background opacity and colors. Labels can follow your theme's accent color.
 - **Per-game presets**: each game remembers its own overlay, crosshair and layout automatically. You can also edit a game's preset on the Overlay page.
 - **Automatic**: detects the game in the foreground and shows the overlay only while a game is focused. Games in Steam, Epic, GOG, Xbox, EA, Ubisoft, Riot and other library folders are recognized right away, and anything else that renders like a game is picked up after a couple of seconds. You can mark any app *Always* or *Never* on the Games page.
@@ -43,7 +43,7 @@ Reticle **never injects into games and never hooks DirectX, Vulkan or OpenGL**. 
 |---|---|---|
 | FPS, frame times, lows, benchmarks | Admin rights | Windows only lets administrators start an ETW trace session. The first time Reticle starts without that permission (and no game is running), it asks **once** through Windows' UAC prompt. That sets Reticle to start with admin rights at sign-in through a scheduled task and adds your account to *Performance Log Users*. Every launch after that, including from Hangar or the Start menu, switches to the admin copy with no prompt. You can also do it from **Home → Allow**. |
 | CPU temperature | Admin and the free [PawnIO](https://github.com/namazso/PawnIO.Setup) driver | This is how Ember and LibreHardwareMonitor read it. Reticle includes PawnIO's signed AMD (Zen) and Intel modules, unmodified. |
-| GPU stats | An NVIDIA GPU and driver | They're read through NVML (`nvml.dll`, which comes with the driver). |
+| GPU stats | Any GPU with a current driver | NVIDIA through NVML (`nvml.dll`, which comes with the driver). AMD and Intel through Windows' own GPU counters (the ones Task Manager shows), plus AMD's ADL (`atiadlxx.dll`, which comes with the Radeon driver) for board power. Intel GPUs show everything but watts. |
 | Everything else | Nothing | |
 
 Without permission the overlay still shows CPU, GPU, RAM and the rest (you can turn that off). Reticle never asks while a game is running. `reticle.log` (in the data folder) records whether frames arrived for each game, which helps if FPS ever shows a dash.
@@ -88,6 +88,8 @@ Pushes that don't change the version don't create a release.
 | C++17, Win32, Direct2D/DirectWrite | The overlay, crosshair and Settings, in the suite's stack. Cross-compiled with [Zig](https://ziglang.org) |
 | ETW (`StartTrace`/`ProcessTrace`) | Frame timing, as in [PresentMon](https://github.com/GameTechDev/PresentMon) |
 | NVML | NVIDIA GPU usage, temperature, clock, power, VRAM |
+| D3DKMT (Windows) | AMD and Intel GPU usage, VRAM, temperature and clock |
+| ADL | AMD board power, temperature and clock |
 | [PawnIO](https://github.com/namazso/PawnIO) | CPU temperature (AMD SMN / Intel MSR) |
 | WinHTTP | Update checks (reads Hangar's release index first, then the GitHub API) |
 
@@ -98,7 +100,7 @@ src/
   main.cpp       single instance, command line
   app.cpp        tray, shortcuts, game detection, timers, benchmarks, updates
   frames.cpp     ETW frame capture and statistics
-  sensors.cpp    CPU, GPU (NVML), RAM, CPU temperature (PawnIO)
+  sensors.cpp    CPU, GPU (NVML, D3DKMT, ADL), RAM, CPU temperature (PawnIO)
   games.cpp      foreground window → game?
   overlay.cpp    overlay and crosshair windows
   bench.cpp      saved benchmark runs

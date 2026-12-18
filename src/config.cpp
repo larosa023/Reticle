@@ -23,7 +23,7 @@ static const wchar_t* kStatHints[kStatCount] = {
     L"The last few seconds of frame times (full panel)",
     L"Average FPS of the slowest 1% and 0.1% of frames, last 30 seconds",
     L"All cores", L"Needs admin and the PawnIO driver",
-    L"NVIDIA", L"NVIDIA", L"NVIDIA, core clock", L"NVIDIA, board power", L"NVIDIA, used and total",
+    L"Busiest engine, any GPU", L"Where the driver reports it", L"Core clock", L"Board power (NVIDIA and AMD)", L"Dedicated memory, used and total",
     L"Used and total system memory", L"The time of day", L"How long you've been playing this session",
 };
 const wchar_t* StatName(int bit) { return bit >= 0 && bit < kStatCount ? kStatNames[bit] : L""; }

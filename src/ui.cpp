@@ -491,7 +491,8 @@ static void DrawHome() {
     StatTile(D2D1::RectF(g_x.left + (w + gap), y, g_x.left + w * 2 + gap, y + 92), L"CPU", S.cpuUse < 0 ? L"—" : Fmt(S.cpuUse, 0) + L"%",
              TempText(S.cpuTemp));
     StatTile(D2D1::RectF(g_x.left + (w + gap) * 2, y, g_x.left + w * 3 + gap * 2, y + 92), L"GPU", S.gpuUse < 0 ? L"—" : Fmt(S.gpuUse, 0) + L"%",
-             sensors::HasNvidia() ? TempText(S.gpuTemp) + L" · " + (S.gpuPower < 0 ? L"—" : Fmt(S.gpuPower, 0) + L" W") : L"NVIDIA only");
+             !sensors::HasGpu() ? L"no GPU readings"
+             : TempText(S.gpuTemp) + L" · " + (S.gpuPower >= 0 ? Fmt(S.gpuPower, 0) + L" W" : S.gpuClock >= 0 ? Fmt(S.gpuClock, 0) + L" MHz" : L"—"));
     StatTile(D2D1::RectF(g_x.left + (w + gap) * 3, y, g_x.right, y + 92), L"MEMORY", S.ramUsed < 0 ? L"—" : Fmt(S.ramUsed / 1024, 1) + L" GB",
              S.vramUsed < 0 ? L"of " + Fmt(S.ramTotal / 1024, 0) + L" GB" : L"VRAM " + Fmt(S.vramUsed / 1024, 1) + L" / " + Fmt(S.vramTotal / 1024, 0) + L" GB");
     g_x.y += 92 + 26;
@@ -642,7 +643,8 @@ static void DrawOverlay() {
         D2D1_RECT_F r = D2D1::RectF(s2.left + 8 + col * (cw + 8), s2.top + 8 + row * 48, s2.left + 8 + col * (cw + 8) + cw, s2.top + 8 + row * 48 + 46);
         uint32_t bit = 1u << i;
         std::wstring hint = StatHint(i);
-        if ((bit & (StatGpuUse | StatGpuTemp | StatGpuClock | StatGpuPower | StatVram)) && !sensors::HasNvidia()) hint += L" · no NVIDIA GPU found";
+        if ((bit & (StatGpuUse | StatGpuTemp | StatGpuClock | StatGpuPower | StatVram)) && !sensors::HasGpu()) hint += L" · no GPU readings found";
+        else if (bit == StatGpuPower && !sensors::HasGpuPower()) hint += L" · not reported by this GPU";
         if (bit == StatCpuTemp && sensors::CpuTemp() != sensors::CpuTempState::Ok) hint = L"Needs admin and the PawnIO driver (see Settings)";
         Check(r, StatName(i), hint, (st.stats & bit) != 0, K("stat", i), [bit] { ScopeStyle().stats ^= bit; StyleEdited(); });
     }
@@ -1514,8 +1516,9 @@ static void DrawSettings() {
         else Pill(s2.right - 18, s2.top + 22, sensors::CpuTemp() == sensors::CpuTempState::Ok ? L"Working" : L"Off",
                   sensors::CpuTemp() == sensors::CpuTempState::Ok ? g_t.good : g_t.faint, true);
         Divider(s2.top + 64);
-        RowLabel(s2.top + 64, L"GPU", sensors::HasNvidia() ? sensors::GpuName() + L" through NVIDIA's NVML" : L"GPU stats need an NVIDIA card and driver (NVML)", 220);
-        Pill(s2.right - 18, s2.top + 64 + 22, sensors::HasNvidia() ? L"Working" : L"Not found", sensors::HasNvidia() ? g_t.good : g_t.faint, true);
+        RowLabel(s2.top + 64, L"GPU", sensors::HasGpu() ? (sensors::GpuName().empty() ? L"Your GPU" : sensors::GpuName()) + L" through " + sensors::GpuSource()
+                                                         : L"No GPU readings (needs a WDDM 2 graphics driver)", 220);
+        Pill(s2.right - 18, s2.top + 64 + 22, sensors::HasGpu() ? L"Working" : L"Not found", sensors::HasGpu() ? g_t.good : g_t.faint, true);
     }
 
     // updates
