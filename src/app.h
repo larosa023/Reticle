@@ -47,6 +47,7 @@ void ApplyHotkeys();                    // re-register after Settings changes th
 void ThemeChanged();                    // recompute the overlay accent
 void OverlayChanged();                  // style/stats changed: redraw now
 void TickRateChanged();                 // refreshMs changed
+void TrimIfIdle();                      // nothing of Reticle on screen and no game in front: give memory back
 void CrosshairChanged();
 void StartBenchmark();
 void StopBenchmark(bool save);

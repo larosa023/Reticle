@@ -961,6 +961,7 @@ static LRESULT CALLBACK CardProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_RBUTTONUP:
         case WM_TIMER:
             HideSessionCard();
+            app::TrimIfIdle();   // the card was the last thing on screen
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);

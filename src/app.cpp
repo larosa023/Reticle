@@ -145,7 +145,7 @@ static void FillSample() {
 static void Render();
 
 // Nothing of Reticle on screen and no game in front: give memory back to Windows
-static void TrimIfIdle() {
+void TrimIfIdle() {
     if (g_app.gameForeground || g_app.benching || s_preview || ui::IsOpen() || overlay::Visible()) return;
     gfx::ClearTextCaches();
     sensors::ReleaseGpu();
