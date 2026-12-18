@@ -213,6 +213,32 @@ jobs:
           if (-not ($log -match 'switching to the admin copy')) { throw "the normal copy didn't hand over" }
           if (-not ($log -match 'starting .*, admin\)')) { throw "the admin copy didn't start" }
 
+  # How much CPU and memory Reticle uses (idle, in a game with the overlay off and on), next to the
+  # latest release on the same runner. Informational: it never blocks a release.
+  footprint:
+    needs: build
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Reticle-win-x64
+          path: dist
+
+      - name: Latest release, for comparison
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download -R $env:GITHUB_REPOSITORY --pattern Reticle.exe --dir base
+
+      - name: Footprint
+        shell: pwsh
+        run: ./tests/footprint.ps1 -Exe dist\Reticle.exe -Game dist\fakegame.exe -Baseline base\Reticle.exe
+
   # A release is published automatically when RETICLE_VERSION in src/common.h changes on main
   # (or when a v* tag is pushed). Versions with a "-" such as 0.2.0-beta.1 are pre-releases (Beta).
   release:
