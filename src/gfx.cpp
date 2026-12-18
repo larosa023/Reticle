@@ -38,6 +38,7 @@ const wchar_t* UiFont() { return s_uiFont.c_str(); }
 
 IDWriteTextFormat* Format(float size, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align, bool wrap, bool icon) {
     static std::map<std::tuple<int, int, int, bool, bool>, IDWriteTextFormat*> cache;
+    if (!dw && !Init()) return nullptr;
     auto key = std::make_tuple((int)(size * 10), (int)weight, (int)align, wrap, icon);
     auto it = cache.find(key);
     if (it != cache.end()) return it->second;

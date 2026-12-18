@@ -404,3 +404,15 @@ bool LaunchDetached(const std::wstring& exe, const std::wstring& args, DWORD* pi
     CloseHandle(pi.hProcess);
     return true;
 }
+
+// ---------------------------------------------------------------- footprint
+UINT_PTR SetLazyTimer(HWND hwnd, UINT_PTR id, UINT ms, UINT toleranceMs) {
+    using Fn = UINT_PTR(WINAPI*)(HWND, UINT_PTR, UINT, TIMERPROC, ULONG);
+    static Fn fn = (Fn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetCoalescableTimer");   // Windows 8+
+    return fn ? fn(hwnd, id, ms, nullptr, toleranceMs) : SetTimer(hwnd, id, ms, nullptr);
+}
+
+void TrimMemory() {
+    HeapCompact(GetProcessHeap(), 0);
+    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+}

@@ -46,6 +46,7 @@ void OpenSettings(const wchar_t* page = nullptr);
 void ApplyHotkeys();                    // re-register after Settings changes them
 void ThemeChanged();                    // recompute the overlay accent
 void OverlayChanged();                  // style/stats changed: redraw now
+void TickRateChanged();                 // refreshMs changed
 void CrosshairChanged();
 void StartBenchmark();
 void StopBenchmark(bool save);

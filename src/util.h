@@ -58,3 +58,11 @@ void ExeStrings(const std::wstring& exe, std::wstring& company, std::wstring& pr
 // Processes
 bool RunAndWait(const std::wstring& exe, const std::wstring& args, DWORD timeoutMs, DWORD* exitCode, bool hidden);
 bool LaunchDetached(const std::wstring& exe, const std::wstring& args, DWORD* pid = nullptr);
+
+// Footprint
+// A timer that Windows may fire up to `toleranceMs` late, so it shares a wake-up with other timers
+// (SetCoalescableTimer; a plain SetTimer where that doesn't exist)
+UINT_PTR SetLazyTimer(HWND hwnd, UINT_PTR id, UINT ms, UINT toleranceMs);
+// Gives memory back to Windows: compacts the heap and empties the working set. Called when Reticle
+// goes back to waiting in the tray, never while a game is in front.
+void TrimMemory();

@@ -82,7 +82,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     Log(L"==== Reticle %ls starting (data: %ls%ls%ls)", RETICLE_VERSION, DataDir().c_str(), IsPortable() ? L", portable" : L"",
         sys::IsElevated() ? L", admin" : L"");
     ConfigLoad();
-    net::Init();
 
     bool openSettings = !HasArg(cmdLine, L"--tray") && !after.active;
     if (int page = PageArg(cmdLine)) app::SetStartPage(kPages[page - 1]);

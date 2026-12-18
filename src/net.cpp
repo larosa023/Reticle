@@ -3,10 +3,14 @@
 #include "util.h"
 #include <winhttp.h>
 #include <algorithm>
+#include <mutex>
 
 namespace net {
 
+// Opened for an update check and closed after it: WinHTTP's connections, caches and TLS state
+// don't stay in memory for the hours between checks.
 static HINTERNET s_session = nullptr;
+static std::mutex s_sessionLock;
 
 std::wstring UserAgent() { return std::wstring(L"Reticle/") + RETICLE_VERSION + L" (+https://github.com/larosa023/Reticle)"; }
 
@@ -18,6 +22,7 @@ std::wstring ApiBase() {
 }
 
 void Init() {
+    std::lock_guard<std::mutex> g(s_sessionLock);
     if (s_session) return;
     // WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY (4) needs Windows 8.1+; fall back to the default proxy setting
     s_session = WinHttpOpen(UserAgent().c_str(), 4, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -35,6 +40,7 @@ void Init() {
 }
 
 void Shutdown() {
+    std::lock_guard<std::mutex> g(s_sessionLock);
     if (s_session) WinHttpCloseHandle(s_session);
     s_session = nullptr;
 }
@@ -62,6 +68,7 @@ static std::wstring LastErrorText(const wchar_t* what) {
 }
 
 static bool Open(const std::wstring& url, const std::wstring& extraHeaders, Request& r, std::wstring* error) {
+    if (!s_session) Init();
     if (!s_session) { if (error) *error = L"Networking isn't available."; return false; }
     URL_COMPONENTS uc{sizeof(uc)};
     wchar_t host[256], path[4096];

@@ -15,8 +15,8 @@ struct Response {
     long long rateReset = 0;      // GitHub x-ratelimit-reset (unix seconds)
 };
 
-void Init();                       // call once on the UI thread before any request
-void Shutdown();
+void Init();                       // opened on the first request (no need to call it)
+void Shutdown();                   // closes the session; the next request opens a new one
 
 // GET a URL. `etag` (optional) sends If-None-Match; a 304 comes back with an empty body.
 bool Get(const std::wstring& url, Response& r, const std::wstring& etag = L"", bool githubApi = false);

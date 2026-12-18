@@ -633,7 +633,7 @@ static void DrawOverlay() {
             static const int v[] = {100, 250, 500, 1000};
             g_cfg.refreshMs = v[i];
             ConfigSaveSoon();
-            if (g_app.gameForeground) SetTimer(g_app.ctl, 1, g_cfg.refreshMs, nullptr);
+            app::TickRateChanged();
             Invalidate();
         });
     }
@@ -1785,6 +1785,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 void Open(const wchar_t* page) {
+    if (!gfx::Init()) return;
     Page p = g_page;
     if (page) {
         std::wstring s = page;
@@ -1844,7 +1845,7 @@ void Close() {
     DestroyWindow(h);
     ClearTextCaches();
     // give the memory back: Reticle sits in the tray most of the time
-    SetProcessWorkingSetSize(GetCurrentProcess(), (SIZE_T)-1, (SIZE_T)-1);
+    if (!g_app.gameForeground) TrimMemory();
 }
 
 } // namespace ui

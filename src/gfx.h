@@ -8,7 +8,7 @@ namespace gfx {
 
 extern ID2D1Factory* d2d;
 extern IDWriteFactory* dw;
-bool Init();
+bool Init();                    // made on first use: a Reticle idling in the tray never loads Direct2D/DirectWrite
 const wchar_t* IconFont();      // Segoe Fluent Icons (Windows 11) or Segoe MDL2 Assets
 const wchar_t* UiFont();        // Segoe UI Variable Text, else Segoe UI
 

@@ -22,6 +22,7 @@ struct Surface {
     ID2D1SolidColorBrush* br = nullptr;
 
     bool Ensure(int nw, int nh) {
+        if (!gfx::Init()) return false;
         nw = std::max(1, nw); nh = std::max(1, nh);
         if (!mem) {
             HDC screen = GetDC(nullptr);
@@ -85,6 +86,7 @@ static float s_stickyW = 0;
 static uint32_t s_stickyKey = 0;
 static ULONGLONG s_lastTopmost = 0;
 static int s_px = 0, s_py = 0;               // current panel position
+static uint64_t s_drawn = 0;                 // what the panel shows now (0: nothing drawn yet)
 // move mode
 static bool s_moving = false, s_dragging = false;
 static POINT s_grab{};
@@ -399,6 +401,39 @@ static void PositionFor(float w, float h, int& x, int& y) {
     }
 }
 
+// stay above games that make themselves topmost
+static void KeepTopmost() {
+    if (GetTickCount64() - s_lastTopmost <= 2000) return;
+    s_lastTopmost = GetTickCount64();
+    SetWindowPos(s_panel.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    if (s_crossVisible) SetWindowPos(s_cross.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+// FNV-1a over everything the panel shows: an update that would draw the same pixels is skipped
+struct Hasher {
+    uint64_t h = 1469598103934665603ull;
+    void Bytes(const void* p, size_t n) { auto* b = (const unsigned char*)p; for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; } }
+    template <class T> void Pod(const T& v) { Bytes(&v, sizeof(v)); }
+    void Str(const std::wstring& t) { Pod(t.size()); Bytes(t.data(), t.size() * sizeof(wchar_t)); }
+};
+
+static uint64_t PanelHash(const std::vector<Row>& rows, float W, float H, float sc, int x, int y) {
+    Hasher k;
+    k.Pod(W); k.Pod(H); k.Pod(sc); k.Pod(x); k.Pod(y);
+    k.Pod(s_style.layout); k.Pod(s_style.textSize); k.Pod(s_style.opacity); k.Pod(s_style.followAccent);
+    k.Pod(s_style.accentColor); k.Pod(s_style.textColor); k.Pod(s_style.bgColor); k.Pod(g_app.accent);
+    k.Pod(s_moving); k.Pod(s_hintOnly); k.Pod(s_result);
+    for (auto& r : rows) {
+        k.Pod(r.kind);
+        k.Str(r.label);
+        for (auto& sg : r.segs) { k.Str(sg.text); k.Pod(sg.tone); }
+        const std::vector<float>* g = r.kind == RowGraph ? &g_app.live.recent : r.kind == RowResultGraph ? &s_resultGraph : nullptr;
+        if (g) { k.Pod(g->size()); k.Bytes(g->data(), g->size() * sizeof(float)); }
+        if (r.kind == RowResultGraph) k.Bytes(s_resultMarks.data(), s_resultMarks.size());
+    }
+    return k.h ? k.h : 1;
+}
+
 static void RenderPanel() {
     if (!s_visible || !s_panel.hwnd) return;
     if (s_result && GetTickCount64() > s_resultUntil) s_result = false;
@@ -461,6 +496,11 @@ static void RenderPanel() {
     } else narrowSince = 0;
     W = s_stickyW;
     H = std::ceil(H);
+    int px = s_px, py = s_py;
+    if (!s_dragging) PositionFor(W, H, px, py);
+    // same numbers, same place: nothing to redraw (with a steady FPS most updates end here)
+    uint64_t drawn = PanelHash(rows, W, H, sc, px, py);
+    if (drawn == s_drawn && s_panel.bmp && s_panel.rt) { KeepTopmost(); return; }
     if (!s_panel.Ensure((int)W, (int)H)) return;
 
     Canvas c{s_panel.rt, s_panel.br};
@@ -512,15 +552,11 @@ static void RenderPanel() {
     }
     HRESULT hr = s_panel.rt->EndDraw();
     FrameDone();
-    if (hr == (HRESULT)D2DERR_RECREATE_TARGET) { s_panel.Discard(); return; }
-    if (!s_dragging) PositionFor(W, H, s_px, s_py);
+    if (hr == (HRESULT)D2DERR_RECREATE_TARGET) { s_panel.Discard(); s_drawn = 0; return; }
+    s_px = px; s_py = py;
     s_panel.Present(s_px, s_py);
-    // stay above games that make themselves topmost
-    if (GetTickCount64() - s_lastTopmost > 2000) {
-        s_lastTopmost = GetTickCount64();
-        SetWindowPos(s_panel.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        if (s_crossVisible) SetWindowPos(s_cross.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    }
+    s_drawn = drawn;
+    KeepTopmost();
 }
 
 // ---------------------------------------------------------------- crosshair
@@ -764,6 +800,7 @@ void Hide() {
     // the bitmap is cheap to recreate; give the memory back while no game is in front
     s_panel.Free();
     s_stickyW = 0;
+    s_drawn = 0;
 }
 
 bool Visible() { return s_visible; }

@@ -217,30 +217,25 @@ bool Start() {
     QueryPerformanceFrequency(&f);
     s_qpf = f.QuadPart ? f.QuadPart : 1;
 
-    SessionProps sp{};
-    sp.p.Wnode.BufferSize = sizeof(sp);
-    sp.p.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-    sp.p.Wnode.ClientContext = 1;               // QPC timestamps
-    sp.p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
-    sp.p.FlushTimer = 100;                      // deliver events within 100 ms
-    sp.p.BufferSize = 16;                       // KB
-    sp.p.MinimumBuffers = 8;
-    sp.p.MaximumBuffers = 64;
-    sp.p.LoggerNameOffset = offsetof(SessionProps, name);
+    auto props = [](SessionProps& sp) {
+        sp = SessionProps{};
+        sp.p.Wnode.BufferSize = sizeof(sp);
+        sp.p.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        sp.p.Wnode.ClientContext = 1;           // QPC timestamps
+        sp.p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
+        sp.p.FlushTimer = 100;                  // deliver events within 100 ms
+        sp.p.BufferSize = 16;                   // KB; a 240 fps game fills about one buffer per 100 ms flush
+        sp.p.MinimumBuffers = 4;                // kernel memory held while capturing (more are added only under load)
+        sp.p.MaximumBuffers = 64;
+        sp.p.LoggerNameOffset = offsetof(SessionProps, name);
+    };
+    SessionProps sp;
+    props(sp);
     ULONG st = StartTraceW(&s_session, kSessionName, &sp.p);
     if (st == ERROR_ALREADY_EXISTS) {
         // left over from a Reticle that didn't exit cleanly
         StopSessionByName();
-        sp = SessionProps{};
-        sp.p.Wnode.BufferSize = sizeof(sp);
-        sp.p.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-        sp.p.Wnode.ClientContext = 1;
-        sp.p.LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
-        sp.p.FlushTimer = 100;
-        sp.p.BufferSize = 16;
-        sp.p.MinimumBuffers = 8;
-        sp.p.MaximumBuffers = 64;
-        sp.p.LoggerNameOffset = offsetof(SessionProps, name);
+        props(sp);
         st = StartTraceW(&s_session, kSessionName, &sp.p);
     }
     if (st == ERROR_INVALID_PARAMETER) {
@@ -310,7 +305,7 @@ void Stop() {
     s_session = 0;
     s_status = Status::Off;
     std::lock_guard<std::mutex> g(s_lock);
-    s_rates.clear();
+    std::unordered_map<DWORD, Rate>().swap(s_rates);
     Log(L"frame capture: stopped");
 }
 
@@ -321,7 +316,7 @@ void SetTarget(DWORD pid) {
     s_lastQpc = 0;
     s_srcUsed = SrcNone;
     for (auto& t : s_srcSeen) t = 0;
-    s_frames.clear();
+    std::deque<Frame>().swap(s_frames);   // gives the memory back, not just the entries
 }
 
 DWORD Target() {
@@ -448,7 +443,7 @@ void Snapshot(Live& out, size_t graphPoints) {
         if (s_frames.empty() || now - s_frames.back().qpc > s_qpf) {
             out.valid = false;
             out.fps = out.frameMs = 0;
-            if (s_frames.empty()) low1 = low01 = 0;
+            if (s_frames.empty()) { low1 = low01 = 0; std::vector<float>().swap(window); }
             out.low1 = low1;
             out.low01 = low01;
             return;

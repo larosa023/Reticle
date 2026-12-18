@@ -109,6 +109,7 @@ void Check(HWND notify, bool force, bool download) {
     if (s_busy.exchange(true)) return;
     bool beta = g_cfg.beta;
     std::thread([notify, force, download, beta] {
+        struct CloseNet { ~CloseNet() { net::Shutdown(); } } closeNet;   // no idle connections or caches between checks
         PostState(notify, SelfUpdateState::Checking);
         std::vector<Release> rels;
         std::wstring err;

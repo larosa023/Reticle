@@ -1,8 +1,10 @@
 // Reticle - the controller: tray icon, shortcuts, game detection, timers, benchmarks and updates.
 //
-// Idle cost: with no game in front Reticle runs no timers at all. It waits on a WinEvent hook for the
-// foreground window to change, and the frame-capture session is stopped 20 seconds after the last
-// possible game left the foreground.
+// Idle cost: with no game in front Reticle runs no timers at all (only the update check every few hours).
+// It waits on a WinEvent hook for the foreground window to change, the frame-capture session is stopped a
+// minute after the last game left the foreground, and the memory used meanwhile is given back.
+// In a game the overlay redraws every refreshMs only while it's on screen; otherwise Reticle looks once a
+// second (for the log, helper processes and the in-game shortcuts' notes).
 #include "app.h"
 #include "config.h"
 #include "overlay.h"
@@ -45,6 +47,7 @@ void SetStartPage(const wchar_t* page) { s_startPage = page ? page : L""; }   //
 static bool s_handedOver = false;          // started by the admin task / an admin restart
 static ULONGLONG s_gameSince = 0, s_lastAltCheck = 0;
 static bool s_framesLogged = false, s_noFramesLogged = false;
+static UINT s_tickMs = 0;                  // the running TIMER_TICK interval (0: stopped)
 
 static void Notify(const std::wstring& title, const std::wstring& text) {
     // never while a game is running
@@ -141,6 +144,26 @@ static void FillSample() {
 
 static void Render();
 
+// Nothing of Reticle on screen and no game in front: give memory back to Windows
+static void TrimIfIdle() {
+    if (g_app.gameForeground || g_app.benching || s_preview || ui::IsOpen() || overlay::Visible()) return;
+    gfx::ClearTextCaches();
+    TrimMemory();
+}
+
+// The overlay redraws every refreshMs while it's on screen (or a benchmark times out to the tick);
+// with nothing to draw, once a second is enough
+static void SetTick(UINT ms) {
+    if (ms == s_tickMs) return;
+    s_tickMs = ms;
+    SetLazyTimer(g_app.ctl, TIMER_TICK, ms, ms >= 1000 ? 100 : 0);
+}
+static void UpdateTick() {
+    if (!g_app.gameForeground) return;
+    SetTick(overlay::Visible() || g_app.benching ? (UINT)g_cfg.refreshMs : 1000);
+}
+void TickRateChanged() { s_tickMs = 0; UpdateTick(); }
+
 void OverlayChanged() {
     if (overlay::Moving()) return;
     if (s_preview) overlay::SetStyle(StyleFor(ui::EditScope()));
@@ -187,16 +210,18 @@ static void Render() {
     else overlay::Hide();
     if (CrosshairWanted()) overlay::ShowCrosshair(r, dpi);
     else overlay::HideCrosshair();
+    UpdateTick();
 }
 
 static void StopTimers() {
     KillTimer(g_app.ctl, TIMER_TICK);
+    s_tickMs = 0;
     if (!g_app.benching && !s_preview && !ui::IsOpen()) KillTimer(g_app.ctl, TIMER_SENSORS);
 }
 
 static void StartTimers() {
-    SetTimer(g_app.ctl, TIMER_TICK, g_cfg.refreshMs, nullptr);
-    SetTimer(g_app.ctl, TIMER_SENSORS, 1000, nullptr);
+    SetTick(g_cfg.refreshMs);   // Render() slows it down when nothing is on screen
+    SetLazyTimer(g_app.ctl, TIMER_SENSORS, 1000, 50);
 }
 
 void RefreshCapture() {
@@ -248,6 +273,7 @@ static void EndSession(bool closed = false) {
     // an update may have been waiting for the game to close
     if (g_app.upd.kind == SelfUpdateState::Ready && g_cfg.autoUpdate) SetTimer(g_app.ctl, TIMER_INSTALL, 15000, nullptr);
     ui::Invalidate();
+    TrimIfIdle();
 }
 
 static void BecomeGame(const games::Window& w, const wchar_t* why) {
@@ -279,7 +305,7 @@ static void BecomeGame(const games::Window& w, const wchar_t* why) {
     s_lastPlayTick = GetTickCount64();
     KillTimer(g_app.ctl, TIMER_DETECT);
     KillTimer(g_app.ctl, TIMER_CAPTURE_IDLE);
-    SetTimer(g_app.ctl, TIMER_ALIVE, 5000, nullptr);
+    SetLazyTimer(g_app.ctl, TIMER_ALIVE, 5000, 1000);
     g_app.exclusiveFullscreen = games::ExclusiveFullscreen();
     StartTimers();
     sensors::Sample(g_app.sens);
@@ -296,7 +322,7 @@ static void NotAGame(const wchar_t* why = L"") {
     Render();
     // keep capturing for a while (alt-tab back is common); stop when nothing needs it
     if (frames::GetStatus() == frames::Status::Running && !g_app.benching)
-        SetTimer(g_app.ctl, TIMER_CAPTURE_IDLE, 60000, nullptr);
+        SetLazyTimer(g_app.ctl, TIMER_CAPTURE_IDLE, 60000, 5000);
 }
 
 static void OnForeground() {
@@ -372,7 +398,7 @@ static void OnDetect() {
 }
 
 static void OnTick() {
-    if (!g_app.gameForeground) { KillTimer(g_app.ctl, TIMER_TICK); return; }
+    if (!g_app.gameForeground) { KillTimer(g_app.ctl, TIMER_TICK); s_tickMs = 0; return; }
     if (!IsWindow(g_app.game.hwnd)) { NotAGame(L"window closed"); return; }
     frames::Snapshot(g_app.live, 160);
     // a timed benchmark stops on time (to the tick, not the next second)
@@ -468,7 +494,7 @@ void StartBenchmark() {
     g_app.busySum = g_app.latencySum = 0;
     g_app.busyN = g_app.latencyN = g_app.limitN = g_app.gpuBoundN = 0;
     frames::BenchStart();
-    SetTimer(g_app.ctl, TIMER_SENSORS, 1000, nullptr);
+    SetLazyTimer(g_app.ctl, TIMER_SENSORS, 1000, 50);
     KillTimer(g_app.ctl, TIMER_CAPTURE_IDLE);
     overlay::Toast(L"Benchmark started");
     UpdateTip();
@@ -567,7 +593,7 @@ void PreviewOverlay(bool on) {
     s_preview = on;
     if (on) {
         overlay::SetStyle(StyleFor(ui::EditScope()));
-        SetTimer(g_app.ctl, TIMER_SENSORS, 1000, nullptr);
+        SetLazyTimer(g_app.ctl, TIMER_SENSORS, 1000, 50);
         sensors::Sample(g_app.sens);
     } else {
         overlay::EndMove();
@@ -756,7 +782,7 @@ static void TrayMenu() {
 
 void OpenSettings(const wchar_t* page) {
     ui::Open(page);
-    SetTimer(g_app.ctl, TIMER_SENSORS, 1000, nullptr);
+    SetLazyTimer(g_app.ctl, TIMER_SENSORS, 1000, 50);
     sensors::Sample(g_app.sens);
 }
 
@@ -796,6 +822,7 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (s->kind == SelfUpdateState::Ready && g_cfg.autoUpdate) TryInstall(false);
             else if (s->kind == SelfUpdateState::Error || s->kind == SelfUpdateState::UpToDate) s_installRequested = false;
             ui::Invalidate();
+            if (s->kind == SelfUpdateState::Error || s->kind == SelfUpdateState::UpToDate) TrimIfIdle();
             return 0;
         }
         case WM_TIMER:
@@ -810,9 +837,10 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     KillTimer(hwnd, TIMER_CAPTURE_IDLE);
                     if (!g_app.gameForeground && !g_app.benching) frames::Stop();
                     ui::Invalidate();
+                    TrimIfIdle();
                     break;
                 case TIMER_UPDATE:
-                    SetTimer(hwnd, TIMER_UPDATE, 3 * 3600 * 1000, nullptr);
+                    SetLazyTimer(hwnd, TIMER_UPDATE, 3 * 3600 * 1000, 60 * 1000);
                     CheckUpdates(false);
                     break;
                 case TIMER_HEALTHY:
@@ -827,6 +855,7 @@ static LRESULT CALLBACK CtlProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case TIMER_PERMISSION:
                     KillTimer(hwnd, TIMER_PERMISSION);
                     CheckPermissions();
+                    TrimIfIdle();   // start-up is over
                     break;
             }
             return 0;
@@ -866,7 +895,6 @@ HWND Create(HINSTANCE inst, bool openSettings, const updater::AfterUpdate& after
     g_app.inst = inst;
     s_handedOver = handedOver;
     s_after = after;
-    if (!gfx::Init()) return nullptr;
     WNDCLASSEXW wc{sizeof(wc)};
     wc.lpfnWndProc = CtlProc;
     wc.hInstance = inst;
@@ -920,7 +948,7 @@ HWND Create(HINSTANCE inst, bool openSettings, const updater::AfterUpdate& after
         Log(L"started after an update from %ls", after.fromVersion.c_str());
     }
     if (openSettings) OpenSettings(after.active ? L"settings" : s_startPage.empty() ? nullptr : s_startPage.c_str());
-    SetTimer(g_app.ctl, TIMER_UPDATE, after.active ? 10 * 60 * 1000 : 30 * 1000, nullptr);
+    SetLazyTimer(g_app.ctl, TIMER_UPDATE, after.active ? 10 * 60 * 1000 : 30 * 1000, 5000);
     PostMessageW(g_app.ctl, WM_RETICLE_FOREGROUND, 0, 0);   // a game may already be in front
     return g_app.ctl;
 }
