@@ -1845,7 +1845,7 @@ void Close() {
     DestroyWindow(h);
     ClearTextCaches();
     // give the memory back: Reticle sits in the tray most of the time
-    if (!g_app.gameForeground) TrimMemory();
+    if (!g_app.gameForeground && !g_app.benching) { sensors::ReleaseGpu(); TrimMemory(); }
 }
 
 } // namespace ui

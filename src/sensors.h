@@ -5,7 +5,7 @@
 //   GPU              NVIDIA: NVML (nvml.dll, installed with every GeForce driver)
 //                    AMD, Intel, any other: Windows' own GPU counters (D3DKMT, as Task Manager), plus AMD's ADL
 //                    (atiadlxx.dll) on a Radeon for board power. Every library is loaded at runtime, so a missing
-//                    driver only means "—".
+//                    driver only means "—". They load on the first reading and unload again when Reticle is idle.
 //   RAM              GlobalMemoryStatusEx
 #pragma once
 #include "common.h"
@@ -23,6 +23,7 @@ enum class CpuTempState { Ok, NeedsAdmin, NeedsDriver, Unsupported, Unknown };
 
 void Init();
 void Shutdown();
+void ReleaseGpu();                      // unload the GPU libraries until the next reading (back in the tray)
 void Sample(Reading& r);                 // ~once a second
 CpuTempState CpuTemp();
 bool HasNvidia();

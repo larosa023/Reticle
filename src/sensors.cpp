@@ -456,30 +456,53 @@ static void ShutdownAdl() {
 }
 
 // ---------------------------------------------------------------- public
-void Init() {
-    DetectCpu();
-    OpenPawn();
+// The GPU libraries (NVML, ADL) and the D3DKMT adapter handle are opened on first use and released again when
+// Reticle goes back to the tray, so an idle Reticle holds none of them. CPU detection and PawnIO stay open.
+static bool s_gpuOpen = false;
+
+static void OpenGpu() {
+    if (s_gpuOpen) return;
+    s_gpuOpen = true;
     InitNvml();
     if (!s_dev) {   // not NVIDIA: Windows' own GPU counters, and AMD's library for watts on a Radeon
         InitKmt();
         if (s_kmtVendor == 0x1002) InitAdl();
     }
+}
+
+void Init() {
+    DetectCpu();
+    OpenPawn();
     CpuUsage();   // prime the delta
 }
 
-void Shutdown() {
-    if (s_pawn != INVALID_HANDLE_VALUE) CloseHandle(s_pawn);
-    s_pawn = INVALID_HANDLE_VALUE;
+void ReleaseGpu() {
+    if (!s_gpuOpen) return;
+    s_gpuOpen = false;
     if (s_nvml) {
         if (s_nvShutdown) s_nvShutdown();
         FreeLibrary(s_nvml);
         s_nvml = nullptr;
     }
+    s_dev = nullptr;
     ShutdownAdl();
+    s_adlIndex = -1;
     ShutdownKmt();
+    s_kmtLuid = LUID{};
+    s_kmtVendor = 0; s_kmtBus = ~0u; s_kmtIntegrated = false; s_kmtPerf = true; s_kmtTotal = 0;
+    std::vector<LONGLONG>().swap(s_kmtRun);
+    std::vector<UINT>().swap(s_kmtSegs);
+    s_kmtLastQpc = 0; s_kmtLastUse = -1;
+}
+
+void Shutdown() {
+    if (s_pawn != INVALID_HANDLE_VALUE) CloseHandle(s_pawn);
+    s_pawn = INVALID_HANDLE_VALUE;
+    ReleaseGpu();
 }
 
 void Sample(Reading& r) {
+    OpenGpu();
     r = Reading{};
     r.cpuUse = CpuUsage();
     r.cpuTemp = ReadCpuTemp();
@@ -507,16 +530,17 @@ void Sample(Reading& r) {
 }
 
 CpuTempState CpuTemp() { return s_tempState; }
-bool HasNvidia() { return s_dev != nullptr; }
-bool HasGpu() { return s_dev != nullptr || s_kmtAdapter != 0; }
-bool HasGpuPower() { return s_dev != nullptr || s_adlCtx != nullptr; }
+bool HasNvidia() { OpenGpu(); return s_dev != nullptr; }
+bool HasGpu() { OpenGpu(); return s_dev != nullptr || s_kmtAdapter != 0; }
+bool HasGpuPower() { OpenGpu(); return s_dev != nullptr || s_adlCtx != nullptr; }
 std::wstring GpuSource() {
+    OpenGpu();
     if (s_dev) return L"NVIDIA's NVML";
     if (s_adlCtx) return L"AMD's ADL and Windows' GPU counters";
     if (s_kmtAdapter) return L"Windows' GPU counters";
     return L"";
 }
-std::wstring GpuName() { return s_gpuName; }
+std::wstring GpuName() { OpenGpu(); return s_gpuName; }
 std::wstring CpuName() { return s_cpuName; }
 
 } // namespace sensors

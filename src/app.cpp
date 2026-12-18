@@ -148,6 +148,7 @@ static void Render();
 static void TrimIfIdle() {
     if (g_app.gameForeground || g_app.benching || s_preview || ui::IsOpen() || overlay::Visible()) return;
     gfx::ClearTextCaches();
+    sensors::ReleaseGpu();
     TrimMemory();
 }
 
