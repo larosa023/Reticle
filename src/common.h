@@ -18,7 +18,7 @@
 #include <cstdint>
 
 #ifndef RETICLE_VERSION
-#define RETICLE_VERSION L"0.2.0"
+#define RETICLE_VERSION L"0.3.0"
 #endif
 #define RETICLE_REPO_OWNER L"larosa023"
 #define RETICLE_REPO_NAME L"Reticle"
