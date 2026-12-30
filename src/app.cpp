@@ -12,6 +12,7 @@
 #include "system.h"
 #include "ui.h"
 #include "util.h"
+#include "prof.h"
 #include <shellapi.h>
 #include <cmath>
 #include <ctime>
@@ -399,9 +400,10 @@ static void OnDetect() {
 }
 
 static void OnTick() {
+    PROF(Tick);
     if (!g_app.gameForeground) { KillTimer(g_app.ctl, TIMER_TICK); s_tickMs = 0; return; }
     if (!IsWindow(g_app.game.hwnd)) { NotAGame(L"window closed"); return; }
-    frames::Snapshot(g_app.live, 160);
+    { PROF(Snap); frames::Snapshot(g_app.live, 160); }
     // a timed benchmark stops on time (to the tick, not the next second)
     if (g_app.benching && g_cfg.benchSeconds > 0 && frames::BenchElapsed() >= g_cfg.benchSeconds) StopBenchmark(true);
     // one line per session in reticle.log, so "no FPS" reports can be diagnosed
@@ -440,7 +442,8 @@ static void OnTick() {
 }
 
 static void OnSensors() {
-    sensors::Sample(g_app.sens);
+    PROF_REPORT();
+    { PROF(Sensors); sensors::Sample(g_app.sens); }
     if (g_app.benching) {
         if (g_app.sens.cpuUse >= 0) { g_app.cpuSum += g_app.sens.cpuUse; ++g_app.cpuN; }
         if (g_app.sens.gpuUse >= 0) { g_app.gpuSum += g_app.sens.gpuUse; ++g_app.gpuN; }
@@ -461,7 +464,7 @@ static void OnSensors() {
     if ((ui::IsOpen() || s_preview) && g_app.gamePid && !g_app.gameForeground) frames::Snapshot(g_app.live, 160);
     if (PerfWanted()) {
         DWORD pid = frames::Target() ? frames::Target() : g_app.gamePid;   // the process that renders
-        gpubusy::Sample(pid, g_app.game.hwnd, g_app.live, g_app.perf);
+        { PROF(Busy); gpubusy::Sample(pid, g_app.game.hwnd, g_app.live, g_app.perf); }
         if (g_app.benching && g_app.perf.valid) {
             g_app.busySum += g_app.perf.busyPct; ++g_app.busyN;
             if (g_app.perf.limit != gpubusy::Limit::None) { ++g_app.limitN; if (g_app.perf.limit == gpubusy::Limit::Gpu) ++g_app.gpuBoundN; }

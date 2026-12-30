@@ -1,11 +1,14 @@
 # Reticle - footprint check (CI, Windows). Measures how much CPU and memory Reticle.exe uses
 # idle in the tray, in a game with the overlay off and on, and after the game closes.
 #
-#   footprint.ps1 -Exe dist\Reticle.exe -Game dist\fakegame.exe [-Baseline base\Reticle.exe]
+#   footprint.ps1 -Exe dist\Reticle.exe -Game dist\fakegame.exe [-Baseline base\Reticle.exe] [-Profile dist\Reticle-profile.exe]
 #
 # With -Baseline, the same run is made with that exe first (the latest release), so both are measured
-# on the same machine minutes apart. Prints a table; never fails the build.
-param([string]$Exe, [string]$Game, [string]$Baseline = "")
+# on the same machine minutes apart. With -Profile, a third run uses the timing build (src/prof.h) and
+# prints how long each step of the overlay took. Next to Reticle's own CPU time the table shows what
+# the game and the desktop compositor (dwm.exe, which puts the overlay on screen) used meanwhile.
+# Prints a table; never fails the build.
+param([string]$Exe, [string]$Game, [string]$Baseline = "", [string]$Profile = "")
 
 $ErrorActionPreference = 'Continue'
 $data = "$env:LOCALAPPDATA\Reticle"
@@ -18,12 +21,23 @@ function Snap($p) {
     [pscustomobject]@{ cpu = $p.TotalProcessorTime.TotalMilliseconds; ws = $p.WorkingSet64; priv = $p.PrivateMemorySize64;
                        threads = $p.Threads.Count; handles = $p.HandleCount }
 }
-function Window($p, [int]$seconds) {
+# CPU time (ms) of other processes: the game, and the compositor
+function CpuOf($procs) {
+    $t = 0.0
+    foreach ($q in @($procs)) { if ($q) { try { $q.Refresh(); $t += $q.TotalProcessorTime.TotalMilliseconds } catch {} } }
+    $t
+}
+function Window($p, [int]$seconds, $g = $null) {
+    $dwm = @(Get-Process dwm -ErrorAction SilentlyContinue)
     $a = Snap $p
+    $ga = CpuOf $g; $da = CpuOf $dwm
     Start-Sleep -Seconds $seconds
     $b = Snap $p
+    $gb = CpuOf $g; $db = CpuOf $dwm
     [pscustomobject]@{ cpuMsPerSec = [math]::Round(($b.cpu - $a.cpu) / $seconds, 2); wsMB = [math]::Round($b.ws / 1MB, 1);
-                       privMB = [math]::Round($b.priv / 1MB, 1); threads = $b.threads; handles = $b.handles }
+                       privMB = [math]::Round($b.priv / 1MB, 1); threads = $b.threads; handles = $b.handles;
+                       gameMs = $(if ($g) { [math]::Round(($gb - $ga) / $seconds, 2) } else { '' });
+                       dwmMs = [math]::Round(($db - $da) / $seconds, 2) }
 }
 
 function Measure-One([string]$label, [string]$path) {
@@ -42,24 +56,25 @@ function Measure-One([string]$label, [string]$path) {
     $start = Snap $p
     $rows = [ordered]@{}
     $rows['startup (first 1.5 s)'] = [pscustomobject]@{ cpuMsPerSec = [math]::Round($start.cpu, 0); wsMB = [math]::Round($start.ws / 1MB, 1);
-                                                         privMB = [math]::Round($start.priv / 1MB, 1); threads = $start.threads; handles = $start.handles }
+                                                         privMB = [math]::Round($start.priv / 1MB, 1); threads = $start.threads; handles = $start.handles;
+                                                         gameMs = ''; dwmMs = '' }
     # past the permission probe (3 s) and the first update check (30 s)
     Start-Sleep -Seconds 38
     $rows['idle in tray'] = Window $p 30
 
     $g = Start-Process -FilePath "$gameDir\FootprintGame.exe" -PassThru
     Start-Sleep -Seconds 6
-    $rows['game, overlay off'] = Window $p 15
+    $rows['game, overlay off'] = Window $p 15 $g
     $sh = New-Object -ComObject WScript.Shell
     $null = $sh.AppActivate($g.Id)
     Start-Sleep -Milliseconds 500
     $sh.SendKeys('%+o')
     Start-Sleep -Seconds 3
-    $rows['game, overlay on'] = Window $p 20
+    $rows['game, overlay on'] = Window $p 20 $g
     $null = $sh.AppActivate($g.Id)
     $sh.SendKeys('%+x')   # crosshair on too
     Start-Sleep -Seconds 2
-    $rows['overlay + crosshair'] = Window $p 15
+    $rows['overlay + crosshair'] = Window $p 15 $g
     Stop-Process $g -Force -ErrorAction SilentlyContinue
     # capture stops a minute after the game; then Reticle should be back to its idle size
     Start-Sleep -Seconds 70
@@ -69,10 +84,14 @@ function Measure-One([string]$label, [string]$path) {
     Get-Process Reticle -ErrorAction SilentlyContinue | Stop-Process -Force
     "---- $label ($path, $([math]::Round((Get-Item $path).Length / 1KB)) KB) ----"
     $rows.GetEnumerator() | ForEach-Object { $o = $_.Value; [pscustomobject]@{ phase = $_.Key; 'CPU ms/s' = $o.cpuMsPerSec; 'working set MB' = $o.wsMB;
-                                             'private MB' = $o.privMB; threads = $o.threads; handles = $o.handles } } | Format-Table -AutoSize | Out-String -Width 200
-    Get-Content "$data\reticle.log" -ErrorAction SilentlyContinue | Select-Object -Last 12
+                                             'private MB' = $o.privMB; threads = $o.threads; handles = $o.handles;
+                                             'game CPU ms/s' = $o.gameMs; 'dwm CPU ms/s' = $o.dwmMs } } | Format-Table -AutoSize | Out-String -Width 220
+    $log = Get-Content "$data\reticle.log" -ErrorAction SilentlyContinue
+    $log | Select-Object -Last 12
+    $log | Where-Object { $_ -match 'profile:' } | ForEach-Object { ($_ -split ' \| ') -join "`n    " }
 }
 
 if ($Baseline -and (Test-Path $Baseline)) { Measure-One 'latest release' $Baseline }
 Measure-One 'this build' $Exe
+if ($Profile -and (Test-Path $Profile)) { Measure-One 'this build, timed' $Profile }
 exit 0

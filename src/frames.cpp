@@ -2,6 +2,7 @@
 #include "frames.h"
 #include "util.h"
 #include "framehist.h"
+#include "prof.h"
 #include <evntrace.h>
 #include <evntcons.h>
 #include <mutex>
@@ -162,6 +163,7 @@ static void OnPresent(DWORD pid, int src, int64_t qpc) {
 }
 
 static void WINAPI OnEvent(PEVENT_RECORD rec) {
+    PROF(Etw);
     const EVENT_HEADER& h = rec->EventHeader;
     USHORT id = h.EventDescriptor.Id;
     int src = SrcNone;

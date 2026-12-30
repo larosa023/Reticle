@@ -4,12 +4,21 @@
 //                            and checks that frames::Snapshot reports their frame rate
 //   frametest.exe --d3d11    a window presenting with DXGI (flip model) as fast as ~150 fps
 //   frametest.exe --d3d9     a window presenting with D3D9
+//
+// Built with -DFAKEGAME it is fakegame.exe instead: a windowed "game" for the CI checks. With --preview
+// it draws a made-up evening landscape at a steady ~144 fps with a hitch every few seconds, in a
+// borderless 960x540 window: the scene behind the README's preview clip (sample data, no real game).
 #include "../src/frames.h"
 #include "../src/gpubusy.h"
 #include "../src/util.h"
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <d3d9.h>
+#ifdef FAKEGAME
+#include <d2d1.h>
+#include <mmsystem.h>
+#include <cmath>
+#endif
 #include <cstdio>
 #include <string>
 
@@ -190,6 +199,118 @@ int wmain(int argc, wchar_t** argv) {
 
 #endif
 #ifdef FAKEGAME
+// --preview: a borderless 960x540 "game" drawing a simple scene with Direct2D on its DXGI swapchain
+static int RenderPreview(int seconds) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = Proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"previewgame";
+    RegisterClassW(&wc);
+    HWND hwnd = CreateWindowExW(0, L"previewgame", L"Preview Game", WS_POPUP | WS_VISIBLE, 32, 32, 960, 540, nullptr, nullptr, wc.hInstance, nullptr);
+    Front(hwnd);
+    DXGI_SWAP_CHAIN_DESC sd{};
+    sd.BufferCount = 2;
+    sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    sd.OutputWindow = hwnd;
+    sd.SampleDesc.Count = 1;
+    sd.Windowed = TRUE;
+    sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    IDXGISwapChain* sc = nullptr;
+    UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+    HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &sd, &sc, &dev, nullptr, &ctx);
+    if (FAILED(hr)) hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &sd, &sc, &dev, nullptr, &ctx);
+    if (FAILED(hr)) return 3;
+    ID2D1Factory* f = nullptr;
+    D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, &f);
+    IDXGISurface* surf = nullptr;
+    sc->GetBuffer(0, __uuidof(IDXGISurface), (void**)&surf);
+    ID2D1RenderTarget* rt = nullptr;
+    D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+    if (!f || !surf || FAILED(f->CreateDxgiSurfaceRenderTarget(surf, &props, &rt))) return 3;
+    const float W = 960, H = 540;
+    // sky: night blue to a warm horizon
+    D2D1_GRADIENT_STOP sky[3] = {{0.0f, D2D1::ColorF(0x0B1026)}, {0.62f, D2D1::ColorF(0x3B2A5A)}, {1.0f, D2D1::ColorF(0xF08A4B)}};
+    ID2D1GradientStopCollection* skyStops = nullptr;
+    rt->CreateGradientStopCollection(sky, 3, &skyStops);
+    ID2D1LinearGradientBrush* skyBr = nullptr;
+    rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, H * 0.72f)), skyStops, &skyBr);
+    ID2D1SolidColorBrush* br = nullptr;
+    rt->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF), &br);
+    // three layers of hills, drawn as wide ridgelines that scroll at different speeds
+    auto ridge = [&](float base, float amp, float freq, float off, float phase) {
+        ID2D1PathGeometry* g = nullptr;
+        f->CreatePathGeometry(&g);
+        ID2D1GeometrySink* k = nullptr;
+        g->Open(&k);
+        k->BeginFigure(D2D1::Point2F(0, H), D2D1_FIGURE_BEGIN_FILLED);
+        for (int x = 0; x <= (int)W; x += 8) {
+            float t = (x + off) * freq;
+            float y = base - amp * (0.6f * sinf(t + phase) + 0.3f * sinf(t * 2.3f + phase * 1.7f) + 0.1f * sinf(t * 5.1f));
+            k->AddLine(D2D1::Point2F((float)x, y));
+        }
+        k->AddLine(D2D1::Point2F(W, H));
+        k->EndFigure(D2D1_FIGURE_END_CLOSED);
+        k->Close();
+        k->Release();
+        return g;
+    };
+    timeBeginPeriod(1);
+    LARGE_INTEGER qf, t0, last;
+    QueryPerformanceFrequency(&qf);
+    QueryPerformanceCounter(&t0);
+    last = t0;
+    ULONGLONG end = GetTickCount64() + seconds * 1000ull;
+    int n = 0;
+    while (GetTickCount64() < end) {
+        Pump();
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        float t = (float)((now.QuadPart - t0.QuadPart) / (double)qf.QuadPart);
+        rt->BeginDraw();
+        rt->FillRectangle(D2D1::RectF(0, 0, W, H), skyBr);
+        // stars, twinkling a little
+        for (int i = 0; i < 70; ++i) {
+            float sx = (float)((i * 137) % 960), sy = (float)((i * 59) % 260);
+            br->SetColor(D2D1::ColorF(1, 1, 1, 0.35f + 0.3f * sinf(t * 1.7f + i)));
+            rt->FillRectangle(D2D1::RectF(sx, sy, sx + 2, sy + 2), br);
+        }
+        // the sun, low on the horizon
+        br->SetColor(D2D1::ColorF(0xFFD08A, 0.95f));
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(650, 372), 46, 46), br);
+        br->SetColor(D2D1::ColorF(0xFFD08A, 0.18f));
+        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(650, 372), 80, 80), br);
+        struct { float base, amp, freq, speed; UINT32 color; } layers[3] = {
+            {390, 60, 0.006f, 12, 0x5B3E6E}, {440, 45, 0.009f, 30, 0x2E2147}, {500, 35, 0.013f, 70, 0x140F24}};
+        for (int l = 0; l < 3; ++l) {
+            ID2D1PathGeometry* g = ridge(layers[l].base, layers[l].amp, layers[l].freq, t * layers[l].speed, (float)l * 2.1f);
+            br->SetColor(D2D1::ColorF(layers[l].color));
+            rt->FillGeometry(g, br);
+            g->Release();
+        }
+        rt->EndDraw();
+        sc->Present(0, 0);
+        ++n;
+        // pace to ~144 fps, with a little jitter and a hitch about every 2.7 seconds
+        double target = 6.94 + 0.35 * sin(t * 0.9) + ((n % 389) == 0 ? 38.0 : 0.0);
+        for (;;) {
+            LARGE_INTEGER c;
+            QueryPerformanceCounter(&c);
+            double el = (c.QuadPart - last.QuadPart) * 1000.0 / qf.QuadPart;
+            if (el >= target) { last = c; break; }
+            if (target - el > 1.5) Sleep(1);
+        }
+    }
+    timeEndPeriod(1);
+    return 0;
+}
+
 // fakegame.exe: a windowed "game" with no console, rendering with D3D11 for 70 seconds
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) { return RenderD3D11(70); }
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
+    if (cmd && wcsstr(cmd, L"--preview")) return RenderPreview(60);
+    return RenderD3D11(70);
+}
 #endif

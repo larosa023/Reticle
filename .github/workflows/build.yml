@@ -6,6 +6,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      preview:
+        description: 'Also record the README preview clip (frames printed to the log)'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -46,6 +51,7 @@ jobs:
             dist/SHA256SUMS.txt
             dist/frametest.exe
             dist/fakegame.exe
+            dist/Reticle-profile.exe
 
   # Real Windows: frame capture must see a D3D11 (and D3D9) renderer's frames, and Reticle.exe must start.
   test:
@@ -237,7 +243,28 @@ jobs:
 
       - name: Footprint
         shell: pwsh
-        run: ./tests/footprint.ps1 -Exe dist\Reticle.exe -Game dist\fakegame.exe -Baseline base\Reticle.exe
+        run: ./tests/footprint.ps1 -Exe dist\Reticle.exe -Game dist\fakegame.exe -Baseline base\Reticle.exe -Profile dist\Reticle-profile.exe
+
+  # The README's preview clip: Reticle over a made-up scene (fakegame.exe --preview), recorded at about
+  # 10 frames a second. The frames are printed to the log as base64 JPEGs (PREVIEW-FRAME-n-BEGIN/END);
+  # tests/preview-gif.sh turns them into res/preview.gif. Only when asked for (workflow_dispatch).
+  preview:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.preview
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tests
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: Reticle-win-x64
+          path: dist
+
+      - name: Record
+        shell: pwsh
+        run: ./tests/preview.ps1 -Exe dist\Reticle.exe -Game dist\fakegame.exe
 
   # A release is published automatically when RETICLE_VERSION in src/common.h changes on main
   # (or when a v* tag is pushed). Versions with a "-" such as 0.2.0-beta.1 are pre-releases (Beta).

@@ -3,6 +3,7 @@
 #include "app.h"
 #include "gfx.h"
 #include "util.h"
+#include "prof.h"
 #include <wincodec.h>
 #include <shellscalingapi.h>
 #include <algorithm>
@@ -435,6 +436,7 @@ static uint64_t PanelHash(const std::vector<Row>& rows, float W, float H, float 
 }
 
 static void RenderPanel() {
+    PROF(Panel);
     if (!s_visible || !s_panel.hwnd) return;
     if (s_result && GetTickCount64() > s_resultUntil) s_result = false;
     bool compact = s_style.layout == Layout::Compact && !s_result;
@@ -500,10 +502,13 @@ static void RenderPanel() {
     if (!s_dragging) PositionFor(W, H, px, py);
     // same numbers, same place: nothing to redraw (with a steady FPS most updates end here)
     uint64_t drawn = PanelHash(rows, W, H, sc, px, py);
-    if (drawn == s_drawn && s_panel.bmp && s_panel.rt) { KeepTopmost(); return; }
+    if (drawn == s_drawn && s_panel.bmp && s_panel.rt) { PROF_COUNT(Skip); KeepTopmost(); return; }
     if (!s_panel.Ensure((int)W, (int)H)) return;
 
     Canvas c{s_panel.rt, s_panel.br};
+#ifdef RETICLE_PROFILE
+    int64_t drawAt = prof::Now();
+#endif
     s_panel.rt->BeginDraw();
     s_panel.rt->Clear(D2D1::ColorF(0, 0, 0, 0));
     D2D1_RECT_F box = D2D1::RectF(0, 0, W, H);
@@ -552,9 +557,12 @@ static void RenderPanel() {
     }
     HRESULT hr = s_panel.rt->EndDraw();
     FrameDone();
+#ifdef RETICLE_PROFILE
+    prof::Add(prof::Draw, prof::Now() - drawAt);
+#endif
     if (hr == (HRESULT)D2DERR_RECREATE_TARGET) { s_panel.Discard(); s_drawn = 0; return; }
     s_px = px; s_py = py;
-    s_panel.Present(s_px, s_py);
+    { PROF(Ulw); s_panel.Present(s_px, s_py); }
     s_drawn = drawn;
     KeepTopmost();
 }
