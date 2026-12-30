@@ -12,6 +12,12 @@
   <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-1f1f26" />
 </p>
 
+<p align="center">
+  <img src="res/preview.gif" width="800" alt="Reticle's overlay and crosshair over a sample game scene: FPS, frame time with a live graph that marks a stutter in red, 1% and 0.1% lows, CPU, RAM and time played" />
+  <br />
+  <sub>Recorded over a sample scene on a test PC with no graphics card, so it shows fewer stats than you'll see on a gaming PC.</sub>
+</p>
+
 Reticle shows FPS, frame times and your hardware stats over your game, like the RivaTuner/Afterburner overlay but without the clutter. It can also draw a custom crosshair. It comes up on its own when a game is in front and gets out of the way when you alt-tab.
 
 > **Works over borderless and windowed games** (most modern games default to borderless). Reticle draws in its own see-through window on top of the game, so a game in **exclusive fullscreen** hides it. Pick *Borderless* or *Windowed fullscreen* in the game's display settings.
