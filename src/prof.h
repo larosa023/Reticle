@@ -9,7 +9,7 @@
 #ifdef RETICLE_PROFILE
 #include <atomic>
 namespace prof {
-enum Slot { Tick, Snap, Panel, Draw, Ulw, Sensors, Busy, Etw, Skip, kSlots };
+enum Slot { Tick, Snap, Panel, Draw, Ulw, Sensors, Busy, Etw, Skip, DrawRows, DrawGraph, DrawEnd, kSlots };
 void Add(Slot s, int64_t qpcTicks);
 int64_t Now();
 void MaybeReport();   // main thread, once a second

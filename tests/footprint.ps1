@@ -7,8 +7,10 @@
 # on the same machine minutes apart. With -Profile, a third run uses the timing build (src/prof.h) and
 # prints how long each step of the overlay took. Next to Reticle's own CPU time the table shows what
 # the game and the desktop compositor (dwm.exe, which puts the overlay on screen) used meanwhile.
+# With -Repeat n the baseline and this build take turns n times, and an average of each is printed
+# at the end (CPU readings on a shared runner move around from one run to the next).
 # Prints a table; never fails the build.
-param([string]$Exe, [string]$Game, [string]$Baseline = "", [string]$Profile = "")
+param([string]$Exe, [string]$Game, [string]$Baseline = "", [string]$Profile = "", [int]$Repeat = 1)
 
 $ErrorActionPreference = 'Continue'
 $data = "$env:LOCALAPPDATA\Reticle"
@@ -82,16 +84,32 @@ function Measure-One([string]$label, [string]$path) {
     Start-Process -FilePath $path -ArgumentList '--quit' -Wait
     Start-Sleep -Seconds 2
     Get-Process Reticle -ErrorAction SilentlyContinue | Stop-Process -Force
-    "---- $label ($path, $([math]::Round((Get-Item $path).Length / 1KB)) KB) ----"
+    # printed straight to the log; the function's only output is the table's data
+    "---- $label ($path, $([math]::Round((Get-Item $path).Length / 1KB)) KB) ----" | Out-Host
     $rows.GetEnumerator() | ForEach-Object { $o = $_.Value; [pscustomobject]@{ phase = $_.Key; 'CPU ms/s' = $o.cpuMsPerSec; 'working set MB' = $o.wsMB;
                                              'private MB' = $o.privMB; threads = $o.threads; handles = $o.handles;
-                                             'game CPU ms/s' = $o.gameMs; 'dwm CPU ms/s' = $o.dwmMs } } | Format-Table -AutoSize | Out-String -Width 220
+                                             'game CPU ms/s' = $o.gameMs; 'dwm CPU ms/s' = $o.dwmMs } } | Format-Table -AutoSize | Out-String -Width 220 | Out-Host
     $log = Get-Content "$data\reticle.log" -ErrorAction SilentlyContinue
-    $log | Select-Object -Last 12
-    $log | Where-Object { $_ -match 'profile:' } | ForEach-Object { ($_ -split ' \| ') -join "`n    " }
+    $log | Select-Object -Last 12 | Out-Host
+    $log | Where-Object { $_ -match 'profile:' } | ForEach-Object { ($_ -split ' \| ') -join "`n    " } | Out-Host
+    $rows
 }
 
-if ($Baseline -and (Test-Path $Baseline)) { Measure-One 'latest release' $Baseline }
-Measure-One 'this build' $Exe
-if ($Profile -and (Test-Path $Profile)) { Measure-One 'this build, timed' $Profile }
+$runs = @{ base = @(); this = @() }
+for ($r = 1; $r -le $Repeat; $r++) {
+    if ($Baseline -and (Test-Path $Baseline)) { $runs.base += ,(Measure-One "latest release (run $r)" $Baseline) }
+    $runs.this += ,(Measure-One "this build (run $r)" $Exe)
+}
+if ($Repeat -gt 1 -and $runs.base.Count) {
+    "---- average of $Repeat runs: latest release -> this build ----"
+    $phases = 'idle in tray', 'game, overlay off', 'game, overlay on', 'overlay + crosshair', 'idle after the game'
+    $avg = { param($list, $phase, $field) $v = @($list | ForEach-Object { $_[$phase].$field } | Where-Object { $_ -ne '' }); if ($v.Count) { [math]::Round(($v | Measure-Object -Average).Average, 2) } else { '' } }
+    $phases | ForEach-Object { [pscustomobject]@{ phase = $_;
+        'CPU ms/s' = "$(& $avg $runs.base $_ 'cpuMsPerSec') -> $(& $avg $runs.this $_ 'cpuMsPerSec')";
+        'private MB' = "$(& $avg $runs.base $_ 'privMB') -> $(& $avg $runs.this $_ 'privMB')";
+        'game CPU ms/s' = "$(& $avg $runs.base $_ 'gameMs') -> $(& $avg $runs.this $_ 'gameMs')";
+        'dwm CPU ms/s' = "$(& $avg $runs.base $_ 'dwmMs') -> $(& $avg $runs.this $_ 'dwmMs')" } } | Format-Table -AutoSize | Out-String -Width 220
+}
+
+if ($Profile -and (Test-Path $Profile)) { $null = Measure-One 'this build, timed' $Profile }
 exit 0

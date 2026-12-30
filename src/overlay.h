@@ -51,4 +51,8 @@ void HideCrosshair();
 void CrosshairChanged();
 bool CrosshairVisible();
 
+// Nothing on screen: free the crosshair's bitmap and render target too (made again when it shows).
+// False if something of the overlay is still showing.
+bool FreeIdle();
+
 } // namespace overlay

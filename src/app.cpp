@@ -148,8 +148,10 @@ static void Render();
 // Nothing of Reticle on screen and no game in front: give memory back to Windows
 void TrimIfIdle() {
     if (g_app.gameForeground || g_app.benching || s_preview || ui::IsOpen() || overlay::Visible()) return;
-    gfx::ClearTextCaches();
+    if (overlay::FreeIdle()) gfx::Release();   // nothing drawn with Direct2D is left
+    else gfx::ClearTextCaches();
     sensors::ReleaseGpu();
+    gpubusy::Unload();
     TrimMemory();
 }
 

@@ -29,6 +29,7 @@ struct Reading {
 // Once a second while a game is in front. `window` is the game window (for its monitor's refresh rate).
 void Sample(DWORD pid, HWND window, const frames::Live& live, Reading& out);
 void Reset();                                        // forget the game (closes its handle)
+void Unload();                                       // Reset, and unload pdh.dll if the counters were used
 std::wstring Diag();                                 // what Windows answered, for logs and tests
 
 // The estimate itself (no Windows calls): busy share 0..1 of the busiest engine, the frame rate, the

@@ -36,8 +36,10 @@ bool Init() {
 const wchar_t* IconFont() { return s_iconFont.c_str(); }
 const wchar_t* UiFont() { return s_uiFont.c_str(); }
 
+static std::map<std::tuple<int, int, int, bool, bool>, IDWriteTextFormat*> s_formats;
+
 IDWriteTextFormat* Format(float size, DWRITE_FONT_WEIGHT weight, DWRITE_TEXT_ALIGNMENT align, bool wrap, bool icon) {
-    static std::map<std::tuple<int, int, int, bool, bool>, IDWriteTextFormat*> cache;
+    auto& cache = s_formats;
     if (!dw && !Init()) return nullptr;
     auto key = std::make_tuple((int)(size * 10), (int)weight, (int)align, wrap, icon);
     auto it = cache.find(key);
@@ -116,6 +118,14 @@ void ClearTextCaches() {
     s_layouts.clear();
     s_widths.clear();
     s_heights.clear();
+}
+
+void Release() {
+    ClearTextCaches();   // the width caches are keyed by format: cleared before the formats go
+    for (auto& kv : s_formats) if (kv.second) kv.second->Release();
+    s_formats.clear();
+    SafeRelease(dw);
+    SafeRelease(d2d);
 }
 
 void Canvas::Text(const std::wstring& s, IDWriteTextFormat* f, const D2D1_RECT_F& r, D2D1_COLOR_F c) {

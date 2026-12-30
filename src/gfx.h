@@ -77,6 +77,9 @@ struct Canvas {
 IDWriteTextLayout* Layout(const std::wstring& s, IDWriteTextFormat* f, float w, float h);
 void FrameDone();
 void ClearTextCaches();
+// With nothing of Reticle on screen: lets go of the text caches, the text formats and both factories
+// (Direct2D keeps its software renderer alive with its factory). Init() makes them again when needed.
+void Release();
 float MeasureWidth(const std::wstring& s, IDWriteTextFormat* f);
 float MeasureHeight(const std::wstring& s, IDWriteTextFormat* f, float width);
 

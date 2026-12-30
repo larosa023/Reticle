@@ -6,7 +6,7 @@
 namespace prof {
 
 static std::atomic<int64_t> s_n[kSlots], s_t[kSlots];
-static const wchar_t* kNames[kSlots] = {L"tick", L"snapshot", L"panel", L"draw", L"present", L"sensors", L"gpubusy", L"etw", L"unchanged"};
+static const wchar_t* kNames[kSlots] = {L"tick", L"snapshot", L"panel", L"draw", L"present", L"sensors", L"gpubusy", L"etw", L"unchanged", L"draw: rows (flushed)", L"draw: graph (flushed)", L"draw: end"};
 
 int64_t Now() { LARGE_INTEGER c; QueryPerformanceCounter(&c); return c.QuadPart; }
 void Add(Slot s, int64_t t) { s_n[s].fetch_add(1, std::memory_order_relaxed); s_t[s].fetch_add(t, std::memory_order_relaxed); }

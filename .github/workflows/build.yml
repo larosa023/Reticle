@@ -243,7 +243,7 @@ jobs:
 
       - name: Footprint
         shell: pwsh
-        run: ./tests/footprint.ps1 -Exe dist\Reticle.exe -Game dist\fakegame.exe -Baseline base\Reticle.exe -Profile dist\Reticle-profile.exe
+        run: ./tests/footprint.ps1 -Exe dist\Reticle.exe -Game dist\fakegame.exe -Baseline base\Reticle.exe -Profile dist\Reticle-profile.exe -Repeat ${{ github.event_name == 'workflow_dispatch' && 3 || 1 }}
 
   # The README's preview clip: Reticle over a made-up scene (fakegame.exe --preview), recorded at about
   # 10 frames a second. The frames are printed to the log as base64 JPEGs (PREVIEW-FRAME-n-BEGIN/END);

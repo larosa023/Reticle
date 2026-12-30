@@ -481,8 +481,19 @@ static float RowAdvance(const PanelPlan& p, const Row& r) {
 
 // Draws the panel into `s`. With `clip`, only that strip is drawn again (the rest of the bitmap keeps
 // the pixels from before), and rows that can't touch it are skipped.
+#ifdef RETICLE_PROFILE
+static bool s_timeDraw = false;   // attribute the time of this draw (the panel's own, not the check's)
+#endif
 static HRESULT DrawPanel(Surface& s, const PanelPlan& p, const RECT* clip, const std::vector<float>& top, const std::vector<float>& bottom) {
     const Fonts& f = *p.f;
+#ifdef RETICLE_PROFILE
+    // Direct2D draws when it flushes: flush around the graph so each part gets its own time
+    int64_t mark = prof::Now();
+    auto lap = [&](prof::Slot sl) { if (!s_timeDraw) return; s.rt->Flush(); int64_t n = prof::Now(); prof::Add(sl, n - mark); mark = n; };
+#define LAP(slot) lap(prof::slot)
+#else
+#define LAP(slot)
+#endif
     float W = p.W, H = p.H, pad = p.pad, rowH = p.rowH, bigH = p.bigH, graphH = p.graphH, sc = p.sc, vx = p.vx;
     Canvas c{s.rt, s.br};
     s.rt->BeginDraw();
@@ -517,9 +528,11 @@ static HRESULT DrawPanel(Surface& s, const PanelPlan& p, const RECT* clip, const
                 break;
             case RowGraph:
             case RowResultGraph: {
+                LAP(DrawRows);
                 D2D1_RECT_F g = D2D1::RectF(pad, y + f.ts * 0.15f, W - pad, y + f.ts * 0.15f + graphH);
                 if (r.kind == RowGraph) DrawGraph(c, g, g_app.live.recent, true);
                 else DrawGraph(c, g, s_resultGraph, true, &s_resultMarks);
+                LAP(DrawGraph);
                 break;
             }
             default:
@@ -533,7 +546,14 @@ static HRESULT DrawPanel(Surface& s, const PanelPlan& p, const RECT* clip, const
         y += adv;
     }
     if (clip) s.rt->PopAxisAlignedClip();
+    LAP(DrawRows);
+#ifdef RETICLE_PROFILE
+    HRESULT hr = s.rt->EndDraw();
+    if (s_timeDraw) prof::Add(prof::DrawEnd, prof::Now() - mark);
+    return hr;
+#else
     return s.rt->EndDraw();
+#endif
 }
 
 #ifdef RETICLE_PROFILE
@@ -545,10 +565,16 @@ static void CheckPartial(const PanelPlan& p, const std::vector<float>& top, cons
     GdiFlush();
     const uint32_t* a = (const uint32_t*)s_panel.bits;
     const uint32_t* b = (const uint32_t*)full.bits;
-    int n = 0;
-    for (int i = 0; i < full.w * full.h; ++i) n += a[i] != b[i];
+    int n = 0, firstAt = -1;
+    for (int i = 0; i < full.w * full.h; ++i) if (a[i] != b[i]) { if (firstAt < 0) firstAt = i; ++n; }
     ++checked;
-    if (n) { ++differ; worst = std::max(worst, n); }
+    if (n) {
+        ++differ; worst = std::max(worst, n);
+        std::wstring bands;
+        for (size_t i = 0; i < top.size(); ++i) bands += L" " + std::to_wstring((int)top[i]) + L"-" + std::to_wstring((int)bottom[i]);
+        Log(L"profile: partial redraw differs in %d pixels, first at %d,%d (%08x vs %08x); panel %dx%d, rows%ls", n, firstAt % full.w, firstAt / full.w,
+            a[firstAt], b[firstAt], full.w, full.h, bands.c_str());
+    }
     if (checked % 40 == 0) Log(L"profile: partial redraw check: %d compared, %d differ (at most %d pixels)", checked, differ, worst);
 }
 #endif
@@ -652,7 +678,13 @@ static void RenderPanel() {
 #ifdef RETICLE_PROFILE
     int64_t drawAt = prof::Now();
 #endif
+#ifdef RETICLE_PROFILE
+    s_timeDraw = true;
+#endif
     HRESULT hr = DrawPanel(s_panel, plan, partial ? &dirty : nullptr, top, bottom);
+#ifdef RETICLE_PROFILE
+    s_timeDraw = false;
+#endif
     FrameDone();
 #ifdef RETICLE_PROFILE
     prof::Add(prof::Draw, prof::Now() - drawAt);
@@ -1157,5 +1189,13 @@ void CrosshairChanged() {
 }
 
 bool CrosshairVisible() { return s_crossVisible; }
+
+bool FreeIdle() {
+    if (s_crossVisible || s_visible || s_card.hwnd) return false;
+    SafeRelease(s_crossBmp);
+    s_cross.Free();
+    s_panel.Free();
+    return true;
+}
 
 } // namespace overlay

@@ -123,6 +123,7 @@ static PdhAddFn s_pdhAdd;
 static PdhCollectFn s_pdhCollect;
 static PdhArrayFn s_pdhArray;
 static PdhCloseFn s_pdhClose;
+static HMODULE s_pdhDll = nullptr;
 static PDH_HQUERY s_pdhQuery = nullptr;
 static PDH_HCOUNTER s_pdhCounter = nullptr;
 static std::vector<unsigned char> s_pdhBuf;
@@ -137,8 +138,9 @@ static void PdhStop() {
 static bool PdhStart(DWORD pid) {
     PdhStop();
     if (!s_pdhOpen) {
-        HMODULE dll = LoadLibraryExW(L"pdh.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        HMODULE dll = s_pdhDll ? s_pdhDll : LoadLibraryExW(L"pdh.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!dll) return false;
+        s_pdhDll = dll;
         s_pdhOpen = (PdhOpenFn)GetProcAddress(dll, "PdhOpenQueryW");
         s_pdhAdd = (PdhAddFn)GetProcAddress(dll, "PdhAddEnglishCounterW");
         s_pdhCollect = (PdhCollectFn)GetProcAddress(dll, "PdhCollectQueryData");
@@ -202,6 +204,16 @@ void Reset() {
     s_lastQpc = 0;
     s_busy = s_latency = -1;
     s_limit = Limit::None;
+}
+
+void Unload() {
+    Reset();
+    std::vector<unsigned char>().swap(s_pdhBuf);
+    if (!s_pdhDll) return;
+    FreeLibrary(s_pdhDll);
+    s_pdhDll = nullptr;
+    s_pdhOpen = nullptr;
+    s_pdhAdd = nullptr; s_pdhCollect = nullptr; s_pdhArray = nullptr; s_pdhClose = nullptr;
 }
 
 // Moves on to the next way of reading GPU busy; the next sample primes it
