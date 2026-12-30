@@ -19,6 +19,8 @@ struct Surface {
     HDC mem = nullptr;
     HBITMAP bmp = nullptr, oldBmp = nullptr;
     int w = 0, h = 0;
+    void* bits = nullptr;
+    bool bound = false;                 // rt is bound to the current bitmap
     ID2D1DCRenderTarget* rt = nullptr;
     ID2D1SolidColorBrush* br = nullptr;
 
@@ -31,7 +33,8 @@ struct Surface {
             ReleaseDC(nullptr, screen);
         }
         if (nw != w || nh != h || !bmp) {
-            if (bmp) { SelectObject(mem, oldBmp); DeleteObject(bmp); bmp = nullptr; }
+            if (bmp) { SelectObject(mem, oldBmp); DeleteObject(bmp); bmp = nullptr; bits = nullptr; }
+            bound = false;
             BITMAPINFO bi{};
             bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
             bi.bmiHeader.biWidth = nw;
@@ -39,7 +42,6 @@ struct Surface {
             bi.bmiHeader.biPlanes = 1;
             bi.bmiHeader.biBitCount = 32;
             bi.bmiHeader.biCompression = BI_RGB;
-            void* bits = nullptr;
             bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
             if (!bmp) return false;
             oldBmp = (HBITMAP)SelectObject(mem, bmp);
@@ -51,20 +53,29 @@ struct Surface {
             if (FAILED(d2d->CreateDCRenderTarget(&props, &rt))) return false;
             rt->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt->CreateSolidColorBrush(D2D1::ColorF(0, 0, 0), &br);
+            bound = false;
         }
+        // bound once per bitmap: it keeps drawing into the same DIB until the size changes
+        if (bound) return true;
         RECT r{0, 0, w, h};
-        return SUCCEEDED(rt->BindDC(mem, &r));
+        bound = SUCCEEDED(rt->BindDC(mem, &r));
+        return bound;
     }
-    void Present(int x, int y, BYTE alpha = 255) {
+    // dirty: the part that changed since the last call (null: all of it), so Windows copies only that
+    void Present(int x, int y, BYTE alpha = 255, const RECT* dirty = nullptr) {
         POINT pos{x, y}, src{0, 0};
         SIZE size{w, h};
         BLENDFUNCTION bf{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
-        UpdateLayeredWindow(hwnd, nullptr, &pos, &size, mem, &src, 0, &bf, ULW_ALPHA);
+        UPDATELAYEREDWINDOWINFO info{sizeof(info), nullptr, &pos, &size, mem, &src, 0, &bf, ULW_ALPHA, dirty};
+        if (!UpdateLayeredWindowIndirect(hwnd, &info) && dirty) {
+            info.prcDirty = nullptr;
+            UpdateLayeredWindowIndirect(hwnd, &info);
+        }
     }
-    void Discard() { SafeRelease(br); SafeRelease(rt); }
+    void Discard() { SafeRelease(br); SafeRelease(rt); bound = false; }
     void Free() {
         Discard();
-        if (bmp) { SelectObject(mem, oldBmp); DeleteObject(bmp); bmp = nullptr; }
+        if (bmp) { SelectObject(mem, oldBmp); DeleteObject(bmp); bmp = nullptr; bits = nullptr; }
         if (mem) { DeleteDC(mem); mem = nullptr; }
         w = h = 0;
     }
@@ -87,7 +98,8 @@ static float s_stickyW = 0;
 static uint32_t s_stickyKey = 0;
 static ULONGLONG s_lastTopmost = 0;
 static int s_px = 0, s_py = 0;               // current panel position
-static uint64_t s_drawn = 0;                 // what the panel shows now (0: nothing drawn yet)
+static uint64_t s_drawn = 0;                 // the layout the panel shows now (0: nothing drawn yet)
+static std::vector<uint64_t> s_rowHash;      // and each row's contents
 // move mode
 static bool s_moving = false, s_dragging = false;
 static POINT s_grab{};
@@ -402,12 +414,20 @@ static void PositionFor(float w, float h, int& x, int& y) {
     }
 }
 
-// stay above games that make themselves topmost
+// true when a visible window other than Reticle's own is above `h`
+static bool Covered(HWND h) {
+    for (HWND w = GetWindow(h, GW_HWNDPREV); w; w = GetWindow(w, GW_HWNDPREV))
+        if (w != s_panel.hwnd && w != s_cross.hwnd && IsWindowVisible(w)) return true;
+    return false;
+}
+
+// stay above games that make themselves topmost (moving a window that's already on top is skipped:
+// it would only make Windows redo the z-order)
 static void KeepTopmost() {
     if (GetTickCount64() - s_lastTopmost <= 2000) return;
     s_lastTopmost = GetTickCount64();
-    SetWindowPos(s_panel.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    if (s_crossVisible) SetWindowPos(s_cross.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    if (Covered(s_panel.hwnd)) SetWindowPos(s_panel.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+    if (s_crossVisible && Covered(s_cross.hwnd)) SetWindowPos(s_cross.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 }
 
 // FNV-1a over everything the panel shows: an update that would draw the same pixels is skipped
@@ -418,22 +438,120 @@ struct Hasher {
     void Str(const std::wstring& t) { Pod(t.size()); Bytes(t.data(), t.size() * sizeof(wchar_t)); }
 };
 
-static uint64_t PanelHash(const std::vector<Row>& rows, float W, float H, float sc, int x, int y) {
+// Everything about the panel but the rows' own contents: when this matches what's on screen, only
+// the rows whose hash changed need drawing again
+static uint64_t LayoutHash(const std::vector<Row>& rows, float W, float H, float sc, int x, int y, float labelW) {
     Hasher k;
-    k.Pod(W); k.Pod(H); k.Pod(sc); k.Pod(x); k.Pod(y);
+    k.Pod(W); k.Pod(H); k.Pod(sc); k.Pod(x); k.Pod(y); k.Pod(labelW);
     k.Pod(s_style.layout); k.Pod(s_style.textSize); k.Pod(s_style.opacity); k.Pod(s_style.followAccent);
     k.Pod(s_style.accentColor); k.Pod(s_style.textColor); k.Pod(s_style.bgColor); k.Pod(g_app.accent);
     k.Pod(s_moving); k.Pod(s_hintOnly); k.Pod(s_result);
-    for (auto& r : rows) {
-        k.Pod(r.kind);
-        k.Str(r.label);
-        for (auto& sg : r.segs) { k.Str(sg.text); k.Pod(sg.tone); }
-        const std::vector<float>* g = r.kind == RowGraph ? &g_app.live.recent : r.kind == RowResultGraph ? &s_resultGraph : nullptr;
-        if (g) { k.Pod(g->size()); k.Bytes(g->data(), g->size() * sizeof(float)); }
-        if (r.kind == RowResultGraph) k.Bytes(s_resultMarks.data(), s_resultMarks.size());
-    }
+    k.Pod(rows.size());
+    for (auto& r : rows) k.Pod(r.kind);
     return k.h ? k.h : 1;
 }
+
+static uint64_t RowHash(const Row& r) {
+    Hasher k;
+    k.Pod(r.kind);
+    k.Str(r.label);
+    for (auto& sg : r.segs) { k.Str(sg.text); k.Pod(sg.tone); }
+    const std::vector<float>* g = r.kind == RowGraph ? &g_app.live.recent : r.kind == RowResultGraph ? &s_resultGraph : nullptr;
+    if (g) { k.Pod(g->size()); k.Bytes(g->data(), g->size() * sizeof(float)); }
+    if (r.kind == RowResultGraph) k.Bytes(s_resultMarks.data(), s_resultMarks.size());
+    return k.h;
+}
+
+struct PanelPlan {
+    const std::vector<Row>* rows;
+    const Fonts* f;
+    float W, H, pad, rowH, bigH, graphH, labelW, vx;
+    bool compact;
+    float sc;
+};
+
+static float RowAdvance(const PanelPlan& p, const Row& r) {
+    switch (r.kind) {
+        case RowBig: return p.bigH;
+        case RowGraph:
+        case RowResultGraph: return p.graphH + p.f->ts * 0.4f;
+        default: return p.rowH;
+    }
+}
+
+// Draws the panel into `s`. With `clip`, only that strip is drawn again (the rest of the bitmap keeps
+// the pixels from before), and rows that can't touch it are skipped.
+static HRESULT DrawPanel(Surface& s, const PanelPlan& p, const RECT* clip, const std::vector<float>& top, const std::vector<float>& bottom) {
+    const Fonts& f = *p.f;
+    float W = p.W, H = p.H, pad = p.pad, rowH = p.rowH, bigH = p.bigH, graphH = p.graphH, sc = p.sc, vx = p.vx;
+    Canvas c{s.rt, s.br};
+    s.rt->BeginDraw();
+    if (clip) s.rt->PushAxisAlignedClip(D2D1::RectF((float)clip->left, (float)clip->top, (float)clip->right, (float)clip->bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+    s.rt->Clear(D2D1::ColorF(0, 0, 0, 0));   // within the clip only
+    D2D1_RECT_F box = D2D1::RectF(0, 0, W, H);
+    // while moving, a minimum of background so the whole panel can be grabbed
+    c.FillRound(box, 8 * sc, Rgb(s_style.bgColor, s_moving ? std::max(0.45f, s_style.opacity) : s_style.opacity));
+    if (s_moving) {
+        ID2D1StrokeStyle* dash = nullptr;
+        D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties();
+        sp.dashStyle = D2D1_DASH_STYLE_DASH;
+        d2d->CreateStrokeStyle(sp, nullptr, 0, &dash);
+        c.br->SetColor(ToneColor(Accent));
+        c.rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(1, 1, W - 1, H - 1), 8 * sc, 8 * sc), c.br, 2, dash);
+        SafeRelease(dash);
+    }
+    bool shadow = s_style.opacity < 0.35f;
+    float y = p.compact ? pad * 0.7f : pad;
+    const std::vector<Row>& rows = *p.rows;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const Row& r = rows[i];
+        float adv = RowAdvance(p, r);
+        if (clip && (bottom[i] <= clip->top || top[i] >= clip->bottom)) { y += adv; continue; }
+        switch (r.kind) {
+            case RowBanner:
+                DrawSegs(c, r.segs, f.banner, f.banner, pad, y, rowH, shadow);
+                break;
+            case RowBig:
+                if (!r.label.empty()) DrawSegs(c, {{r.label, Accent}}, f.label, f.label, pad, y + bigH * 0.12f, bigH, shadow);
+                DrawSegs(c, r.segs, f.big, f.label, s_style.layout == Layout::Minimal ? pad : vx, y, bigH, shadow);
+                break;
+            case RowGraph:
+            case RowResultGraph: {
+                D2D1_RECT_F g = D2D1::RectF(pad, y + f.ts * 0.15f, W - pad, y + f.ts * 0.15f + graphH);
+                if (r.kind == RowGraph) DrawGraph(c, g, g_app.live.recent, true);
+                else DrawGraph(c, g, s_resultGraph, true, &s_resultMarks);
+                break;
+            }
+            default:
+                if (p.compact) DrawSegs(c, r.segs, f.value, f.label, pad, y, rowH, shadow);
+                else {
+                    if (!r.label.empty()) DrawSegs(c, {{r.label, Accent}}, f.label, f.label, pad, y, rowH, shadow);
+                    DrawSegs(c, r.segs, f.value, f.label, vx, y, rowH, shadow);
+                }
+                break;
+        }
+        y += adv;
+    }
+    if (clip) s.rt->PopAxisAlignedClip();
+    return s.rt->EndDraw();
+}
+
+#ifdef RETICLE_PROFILE
+static void CheckPartial(const PanelPlan& p, const std::vector<float>& top, const std::vector<float>& bottom) {
+    static Surface full;
+    static int checked = 0, differ = 0, worst = 0;
+    if (!full.Ensure((int)p.W, (int)p.H) || !s_panel.bits || full.w != s_panel.w || full.h != s_panel.h) return;
+    if (FAILED(DrawPanel(full, p, nullptr, top, bottom))) return;
+    GdiFlush();
+    const uint32_t* a = (const uint32_t*)s_panel.bits;
+    const uint32_t* b = (const uint32_t*)full.bits;
+    int n = 0;
+    for (int i = 0; i < full.w * full.h; ++i) n += a[i] != b[i];
+    ++checked;
+    if (n) { ++differ; worst = std::max(worst, n); }
+    if (checked % 40 == 0) Log(L"profile: partial redraw check: %d compared, %d differ (at most %d pixels)", checked, differ, worst);
+}
+#endif
 
 static void RenderPanel() {
     PROF(Panel);
@@ -500,70 +618,55 @@ static void RenderPanel() {
     H = std::ceil(H);
     int px = s_px, py = s_py;
     if (!s_dragging) PositionFor(W, H, px, py);
-    // same numbers, same place: nothing to redraw (with a steady FPS most updates end here)
-    uint64_t drawn = PanelHash(rows, W, H, sc, px, py);
-    if (drawn == s_drawn && s_panel.bmp && s_panel.rt) { PROF_COUNT(Skip); KeepTopmost(); return; }
-    if (!s_panel.Ensure((int)W, (int)H)) return;
 
-    Canvas c{s_panel.rt, s_panel.br};
+    // where each row goes, and the strip of the panel its drawing can touch (text is clipped to its
+    // box, the shadow is 1 px lower, a big row's label sits a little lower, a stutter dot a little higher)
+    PanelPlan plan{&rows, &f, W, H, pad, rowH, bigH, graphH, compact ? 0.0f : labelW, pad + (labelW > 0 ? labelW + gapX : 0), compact, sc};
+    static std::vector<float> top, bottom;
+    static std::vector<uint64_t> rowHash;
+    top.resize(rows.size()); bottom.resize(rows.size()); rowHash.resize(rows.size());
+    {
+        float y = compact ? pad * 0.7f : pad;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            float adv = RowAdvance(plan, rows[i]);
+            top[i] = std::max(0.0f, y - 3);
+            bottom[i] = std::min(H, y + adv * 1.15f + 3);
+            rowHash[i] = RowHash(rows[i]);
+            y += adv;
+        }
+    }
+    // Same layout as what's on screen: redraw only the rows that changed (with a steady FPS most
+    // updates change nothing at all, and most of the rest change one or two rows)
+    uint64_t layout = LayoutHash(rows, W, H, sc, px, py, labelW);
+    bool partial = layout == s_drawn && s_panel.bmp && s_panel.rt && s_rowHash.size() == rows.size();
+    float dirtyTop = H, dirtyBottom = 0;
+    if (partial) {
+        for (size_t i = 0; i < rows.size(); ++i)
+            if (rowHash[i] != s_rowHash[i]) { dirtyTop = std::min(dirtyTop, top[i]); dirtyBottom = std::max(dirtyBottom, bottom[i]); }
+        if (dirtyBottom <= dirtyTop) { PROF_COUNT(Skip); KeepTopmost(); return; }   // same numbers, same place: nothing to redraw
+    }
+    if (!s_panel.Ensure((int)W, (int)H)) return;
+    RECT dirty{0, 0, (LONG)W, (LONG)H};
+    if (partial) { dirty.top = (LONG)std::floor(dirtyTop); dirty.bottom = (LONG)std::ceil(dirtyBottom); }
+
 #ifdef RETICLE_PROFILE
     int64_t drawAt = prof::Now();
 #endif
-    s_panel.rt->BeginDraw();
-    s_panel.rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-    D2D1_RECT_F box = D2D1::RectF(0, 0, W, H);
-    // while moving, a minimum of background so the whole panel can be grabbed
-    c.FillRound(box, 8 * sc, Rgb(s_style.bgColor, s_moving ? std::max(0.45f, s_style.opacity) : s_style.opacity));
-    if (s_moving) {
-        ID2D1StrokeStyle* dash = nullptr;
-        D2D1_STROKE_STYLE_PROPERTIES sp = D2D1::StrokeStyleProperties();
-        sp.dashStyle = D2D1_DASH_STYLE_DASH;
-        d2d->CreateStrokeStyle(sp, nullptr, 0, &dash);
-        c.br->SetColor(ToneColor(Accent));
-        c.rt->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(1, 1, W - 1, H - 1), 8 * sc, 8 * sc), c.br, 2, dash);
-        SafeRelease(dash);
-    }
-    bool shadow = s_style.opacity < 0.35f;
-    float y = compact ? pad * 0.7f : pad;
-    float vx = pad + (labelW > 0 ? labelW + gapX : 0);
-    for (auto& r : rows) {
-        switch (r.kind) {
-            case RowBanner:
-                DrawSegs(c, r.segs, f.banner, f.banner, pad, y, rowH, shadow);
-                y += rowH;
-                break;
-            case RowBig:
-                if (!r.label.empty()) DrawSegs(c, {{r.label, Accent}}, f.label, f.label, pad, y + bigH * 0.12f, bigH, shadow);
-                DrawSegs(c, r.segs, f.big, f.label, s_style.layout == Layout::Minimal ? pad : vx, y, bigH, shadow);
-                y += bigH;
-                break;
-            case RowGraph:
-            case RowResultGraph: {
-                D2D1_RECT_F g = D2D1::RectF(pad, y + f.ts * 0.15f, W - pad, y + f.ts * 0.15f + graphH);
-                if (r.kind == RowGraph) DrawGraph(c, g, g_app.live.recent, true);
-                else DrawGraph(c, g, s_resultGraph, true, &s_resultMarks);
-                y += graphH + f.ts * 0.4f;
-                break;
-            }
-            default:
-                if (compact) DrawSegs(c, r.segs, f.value, f.label, pad, y, rowH, shadow);
-                else {
-                    if (!r.label.empty()) DrawSegs(c, {{r.label, Accent}}, f.label, f.label, pad, y, rowH, shadow);
-                    DrawSegs(c, r.segs, f.value, f.label, vx, y, rowH, shadow);
-                }
-                y += rowH;
-                break;
-        }
-    }
-    HRESULT hr = s_panel.rt->EndDraw();
+    HRESULT hr = DrawPanel(s_panel, plan, partial ? &dirty : nullptr, top, bottom);
     FrameDone();
 #ifdef RETICLE_PROFILE
     prof::Add(prof::Draw, prof::Now() - drawAt);
 #endif
     if (hr == (HRESULT)D2DERR_RECREATE_TARGET) { s_panel.Discard(); s_drawn = 0; return; }
+    if (FAILED(hr)) { s_drawn = 0; return; }
     s_px = px; s_py = py;
-    { PROF(Ulw); s_panel.Present(s_px, s_py); }
-    s_drawn = drawn;
+    { PROF(Ulw); s_panel.Present(s_px, s_py, 255, partial ? &dirty : nullptr); }
+    s_drawn = layout;
+    s_rowHash.assign(rowHash.begin(), rowHash.end());
+#ifdef RETICLE_PROFILE
+    // the timing build checks that a partial redraw gives exactly the pixels a full one would
+    if (partial) CheckPartial(plan, top, bottom);
+#endif
     KeepTopmost();
 }
 
