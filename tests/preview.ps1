@@ -36,20 +36,28 @@ $jpeg = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Obje
 $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
 $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 92L
 $area = New-Object System.Drawing.Rectangle 32, 32, 960, 540
-$frames = New-Object System.Collections.Generic.List[byte[]]
+$shots = New-Object System.Collections.Generic.List[System.Drawing.Bitmap]
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $count = $Seconds * $Fps
+# grab raw frames first and encode them afterwards, so the recording takes as little CPU from the
+# "game" as it can
 for ($i = 0; $i -lt $count; $i++) {
     while ($sw.ElapsedMilliseconds -lt $i * 1000 / $Fps) { Start-Sleep -Milliseconds 2 }
     $bmp = New-Object System.Drawing.Bitmap $area.Width, $area.Height
     $gr = [System.Drawing.Graphics]::FromImage($bmp)
     $gr.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+    $gr.Dispose()
+    $shots.Add($bmp)
+}
+$elapsed = $sw.ElapsedMilliseconds
+$frames = New-Object System.Collections.Generic.List[byte[]]
+foreach ($bmp in $shots) {
     $ms = New-Object System.IO.MemoryStream
     $bmp.Save($ms, $jpeg, $ep)
     $frames.Add($ms.ToArray())
-    $gr.Dispose(); $bmp.Dispose()
+    $bmp.Dispose()
 }
-"recorded $($frames.Count) frames in $($sw.ElapsedMilliseconds) ms"
+"recorded $($frames.Count) frames in $elapsed ms"
 for ($i = 0; $i -lt $frames.Count; $i++) {
     "PREVIEW-FRAME-$i-BEGIN"
     [Convert]::ToBase64String($frames[$i]) -split '(.{4000})' | Where-Object { $_ }

@@ -233,11 +233,7 @@ static int RenderPreview(int seconds) {
     if (!f || !surf || FAILED(f->CreateDxgiSurfaceRenderTarget(surf, &props, &rt))) return 3;
     const float W = 960, H = 540;
     // sky: night blue to a warm horizon
-    D2D1_GRADIENT_STOP sky[3] = {{0.0f, D2D1::ColorF(0x0B1026)}, {0.62f, D2D1::ColorF(0x3B2A5A)}, {1.0f, D2D1::ColorF(0xF08A4B)}};
-    ID2D1GradientStopCollection* skyStops = nullptr;
-    rt->CreateGradientStopCollection(sky, 3, &skyStops);
-    ID2D1LinearGradientBrush* skyBr = nullptr;
-    rt->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, H * 0.72f)), skyStops, &skyBr);
+    D2D1_GRADIENT_STOP skyStopsArr[3] = {{0.0f, D2D1::ColorF(0x0B1026)}, {0.62f, D2D1::ColorF(0x3B2A5A)}, {1.0f, D2D1::ColorF(0xF08A4B)}};
     ID2D1SolidColorBrush* br = nullptr;
     rt->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF), &br);
     // three layers of hills, drawn as wide ridgelines that scroll at different speeds
@@ -258,6 +254,33 @@ static int RenderPreview(int seconds) {
         k->Release();
         return g;
     };
+    // the sky, stars and sun don't move: drawn once into a bitmap, so the frames stay cheap on a
+    // machine with no GPU (CI) and the recording doesn't slow the "game" down
+    ID2D1BitmapRenderTarget* bg = nullptr;
+    ID2D1Bitmap* sky = nullptr;
+    if (FAILED(rt->CreateCompatibleRenderTarget(D2D1::SizeF(W, H), &bg))) return 3;
+    {
+        ID2D1SolidColorBrush* b = nullptr;
+        bg->CreateSolidColorBrush(D2D1::ColorF(0xFFFFFF), &b);
+        ID2D1LinearGradientBrush* gb = nullptr;
+        ID2D1GradientStopCollection* st = nullptr;
+        bg->CreateGradientStopCollection(skyStopsArr, 3, &st);
+        bg->CreateLinearGradientBrush(D2D1::LinearGradientBrushProperties(D2D1::Point2F(0, 0), D2D1::Point2F(0, H * 0.72f)), st, &gb);
+        bg->BeginDraw();
+        bg->FillRectangle(D2D1::RectF(0, 0, W, H), gb);
+        for (int i = 0; i < 70; ++i) {
+            float sx = (float)((i * 137) % 960), sy = (float)((i * 59) % 260);
+            b->SetColor(D2D1::ColorF(1, 1, 1, 0.35f + 0.3f * sinf((float)i)));
+            bg->FillRectangle(D2D1::RectF(sx, sy, sx + 2, sy + 2), b);
+        }
+        b->SetColor(D2D1::ColorF(0xFFD08A, 0.18f));
+        bg->FillEllipse(D2D1::Ellipse(D2D1::Point2F(650, 372), 80, 80), b);
+        b->SetColor(D2D1::ColorF(0xFFD08A, 0.95f));
+        bg->FillEllipse(D2D1::Ellipse(D2D1::Point2F(650, 372), 46, 46), b);
+        bg->EndDraw();
+        bg->GetBitmap(&sky);
+        b->Release(); gb->Release(); st->Release();
+    }
     timeBeginPeriod(1);
     LARGE_INTEGER qf, t0, last;
     QueryPerformanceFrequency(&qf);
@@ -271,18 +294,7 @@ static int RenderPreview(int seconds) {
         QueryPerformanceCounter(&now);
         float t = (float)((now.QuadPart - t0.QuadPart) / (double)qf.QuadPart);
         rt->BeginDraw();
-        rt->FillRectangle(D2D1::RectF(0, 0, W, H), skyBr);
-        // stars, twinkling a little
-        for (int i = 0; i < 70; ++i) {
-            float sx = (float)((i * 137) % 960), sy = (float)((i * 59) % 260);
-            br->SetColor(D2D1::ColorF(1, 1, 1, 0.35f + 0.3f * sinf(t * 1.7f + i)));
-            rt->FillRectangle(D2D1::RectF(sx, sy, sx + 2, sy + 2), br);
-        }
-        // the sun, low on the horizon
-        br->SetColor(D2D1::ColorF(0xFFD08A, 0.95f));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(650, 372), 46, 46), br);
-        br->SetColor(D2D1::ColorF(0xFFD08A, 0.18f));
-        rt->FillEllipse(D2D1::Ellipse(D2D1::Point2F(650, 372), 80, 80), br);
+        rt->DrawBitmap(sky, D2D1::RectF(0, 0, W, H), 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
         struct { float base, amp, freq, speed; UINT32 color; } layers[3] = {
             {390, 60, 0.006f, 12, 0x5B3E6E}, {440, 45, 0.009f, 30, 0x2E2147}, {500, 35, 0.013f, 70, 0x140F24}};
         for (int l = 0; l < 3; ++l) {
